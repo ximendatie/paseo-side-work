@@ -1,13 +1,14 @@
 {
   "name": "paseo-side-work",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Codex-style selection-to-side-chat workflow in Paseo's native split pane with tool-aware context inheritance, Merge Back, and Worktree promotion.",
   "license": "MIT",
   "files": [
     "paseo-plugin.json",
     "OVERVIEW.md",
     "OVERVIEW.zh-CN.md",
+    "assets/",
     "index.client.tsx",
     "index.server.ts",
     "client/",
