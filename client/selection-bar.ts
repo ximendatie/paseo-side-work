@@ -130,6 +130,7 @@ export interface DomDocument extends DomEventTarget {
 
 declare const window:
   | (DomEventTarget & {
+      readonly location?: { readonly pathname?: string; readonly hash?: string };
       readonly sessionStorage?: TrayStorage;
       readonly MutationObserver?: new (callback: (records: Array<{
         addedNodes: ArrayLike<DomNode>;
@@ -288,6 +289,44 @@ function extractSourceLabelFromTab(tab: DomElement | null, anchor: DomElement): 
     return "Terminal";
   }
   return undefined;
+}
+
+export interface HostRouteContext {
+  readonly serverId: string | null;
+  readonly workspaceId: string | null;
+}
+
+function safeDecode(segment: string | undefined): string | null {
+  if (!segment) return null;
+  try {
+    return decodeURIComponent(segment).trim() || null;
+  } catch {
+    return segment.trim() || null;
+  }
+}
+
+export function parseHostRoute(
+  location?: { readonly pathname?: string; readonly hash?: string } | null,
+): HostRouteContext {
+  const candidates = [location?.pathname ?? "", (location?.hash ?? "").replace(/^#/, "")];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const match = /\/h\/([^/?#]+)(?:\/workspace\/([^/?#]+))?/.exec(raw);
+    if (match) {
+      return {
+        serverId: safeDecode(match[1]),
+        workspaceId: safeDecode(match[2]),
+      };
+    }
+  }
+  return { serverId: null, workspaceId: null };
+}
+
+export function isForeignHostRoute(
+  route: HostRouteContext,
+  ownServerId: string | null | undefined,
+): boolean {
+  return Boolean(route.serverId && ownServerId && route.serverId !== ownServerId);
 }
 
 export function resolveAgentIdForElement(
@@ -555,11 +594,32 @@ export function installSelectionBar(
   let storage: TrayStorage | undefined;
   try { storage = win.sessionStorage; } catch { /* restricted browser */ }
   let tray = new SelectionTray();
+  let cachedServerId: string | null = null;
+
+  const getOwnServerId = (): string | null => {
+    if (cachedServerId) return cachedServerId;
+    try {
+      const id = client.paseo.agents.ref("_").address?.serverId ?? null;
+      if (id) cachedServerId = id;
+      return id;
+    } catch {
+      return null;
+    }
+  };
+
+  const currentRoute = (): HostRouteContext => parseHostRoute(win.location);
+  const isForeignHost = (): boolean => isForeignHostRoute(currentRoute(), getOwnServerId());
 
   const ensureTray = (agentId: string) => {
     let box = trays.get(agentId);
     if (!box) {
-      box = new SelectionTray(client.paseo.agents.ref(agentId).address, storage);
+      let address: { serverId: string; agentId: string } | undefined;
+      try {
+        address = client.paseo.agents.ref(agentId).address;
+      } catch {
+        address = undefined;
+      }
+      box = new SelectionTray(address, storage);
       trays.set(agentId, box);
     }
     const mount = options?.mountTray;
@@ -693,14 +753,58 @@ export function installSelectionBar(
     host.style.setProperty("top", `${pos.top}px`);
   };
 
-  const resolveWorkspaceId = async (agentId: string): Promise<string | null> => {
+  const resolveWorkspaceId = async (
+    agentId: string,
+    opts?: { throwOnError?: boolean },
+  ): Promise<string | null> => {
+    const route = currentRoute();
+    const ownServerId = getOwnServerId();
+    if (isForeignHostRoute(route, ownServerId)) return null;
+
     const cached = workspaceByAgent.get(agentId);
     if (cached) return cached;
+
     const handle = client.paseo.agents.ref(agentId);
-    const refreshed = await handle.refresh().catch(() => null);
-    const workspaceId = refreshed?.agent.workspaceId ?? handle.workspaceId ?? null;
-    if (workspaceId) workspaceByAgent.set(agentId, workspaceId);
-    return workspaceId;
+    const immediate = handle.workspaceId ?? handle.current?.()?.workspaceId ?? null;
+    if (immediate) {
+      workspaceByAgent.set(agentId, immediate);
+      return immediate;
+    }
+
+    let refreshError: unknown = null;
+    let refreshed: Awaited<ReturnType<typeof handle.refresh>> | null = null;
+    try {
+      refreshed = await handle.refresh();
+    } catch (error) {
+      refreshError = error;
+    }
+
+    const fromRefresh =
+      refreshed?.agent?.workspaceId ??
+      (refreshed as { workspaceId?: string | null } | null)?.workspaceId ??
+      handle.workspaceId ??
+      handle.current?.()?.workspaceId ??
+      null;
+    if (fromRefresh) {
+      workspaceByAgent.set(agentId, fromRefresh);
+      return fromRefresh;
+    }
+
+    if (route.workspaceId && (!route.serverId || !ownServerId || route.serverId === ownServerId)) {
+      workspaceByAgent.set(agentId, route.workspaceId);
+      return route.workspaceId;
+    }
+
+    if (refreshError) {
+      console.warn("[side-work] Failed to resolve workspace for agent", {
+        agentId,
+        ownServerId,
+        route,
+        error: refreshError,
+      });
+      if (opts?.throwOnError) throw refreshError;
+    }
+    return null;
   };
 
   const submitSideLaunch = async () => {
@@ -715,7 +819,7 @@ export function installSelectionBar(
     setStatus(mode === "ask" ? t("statusLaunchingAsk") : t("statusLaunchingWork"));
 
     try {
-      const workspaceId = await resolveWorkspaceId(snap.agentId);
+      const workspaceId = await resolveWorkspaceId(snap.agentId, { throwOnError: true });
       if (!workspaceId) {
         if (currentSelection !== snap) return;
         setStatus(t("statusNoWorkspace"));
@@ -849,6 +953,10 @@ export function installSelectionBar(
 
   const inspectSelection = () => {
     if (pendingMode) return;
+    if (isForeignHost()) {
+      hideBar();
+      return;
+    }
     const sel = win.getSelection();
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       hideBar();
@@ -931,6 +1039,10 @@ export function installSelectionBar(
   // Composer pills are registered per agent. Watch tab changes only, without
   // listing historical agents or polling the daemon on timeline updates.
   const syncTabs = () => {
+    if (isForeignHost()) {
+      if (!host.hidden && !pendingMode) hideBar();
+      return;
+    }
     const ids = new Set<string>();
     for (const tab of Array.from(doc.querySelectorAll(HOST_SELECTORS.anyAgentTab))) {
       const id = extractAgentIdFromTab(tab);

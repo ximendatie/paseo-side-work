@@ -5,7 +5,9 @@ import {
   formatSelectionAsMarkdown,
   HOST_SELECTORS,
   inferCodeLanguage,
+  isForeignHostRoute,
   isSelectableSurface,
+  parseHostRoute,
   resolveAgentIdForElement,
   resolveSelectionAnchor,
   type DomDocument,
@@ -287,4 +289,33 @@ test("SelectionTray collects, deduplicates, caps at MAX_TRAY_ITEMS, and packages
   assert.equal(tray.size, MAX_TRAY_ITEMS);
   tray.clear();
   assert.equal(tray.size, 0);
+});
+
+test("parseHostRoute and isForeignHostRoute isolate multi-host selections and extract same-host workspace fallback", () => {
+  const wsRoute = parseHostRoute({ pathname: "/h/srv_BTTdt29BAIg1/workspace/wks_9820cee39f6107d6" });
+  assert.deepEqual(wsRoute, {
+    serverId: "srv_BTTdt29BAIg1",
+    workspaceId: "wks_9820cee39f6107d6",
+  });
+  assert.equal(isForeignHostRoute(wsRoute, "srv_BTTdt29BAIg1"), false);
+  assert.equal(isForeignHostRoute(wsRoute, "srv_ATbgfJp9aIB7"), true);
+  assert.equal(isForeignHostRoute(wsRoute, null), false);
+
+  const hashRoute = parseHostRoute({ pathname: "/", hash: "#/h/srv_1%20a/workspace/wks_2%2Fb" });
+  assert.deepEqual(hashRoute, {
+    serverId: "srv_1 a",
+    workspaceId: "wks_2/b",
+  });
+
+  const agentOnlyRoute = parseHostRoute({ pathname: "/h/srv_ATbgfJp9aIB7/agent/ag_123" });
+  assert.deepEqual(agentOnlyRoute, {
+    serverId: "srv_ATbgfJp9aIB7",
+    workspaceId: null,
+  });
+  assert.equal(isForeignHostRoute(agentOnlyRoute, "srv_BTTdt29BAIg1"), true);
+
+  assert.deepEqual(parseHostRoute({ pathname: "/settings" }), {
+    serverId: null,
+    workspaceId: null,
+  });
 });
