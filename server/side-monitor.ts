@@ -1,5 +1,4 @@
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import type { PaseoApi } from "@getpaseo/client";
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { PluginHookAgent, PluginServerContext } from "@getpaseo/plugin/server";
 import { parseSideChatMetadata, sideNotices, type SideNotice } from "../shared/contracts";
@@ -16,9 +15,10 @@ export function writtenPath(cwd: string, item: AgentTimelineItem): string | null
 }
 
 type Role = "parent" | "side";
+type MonitorPaseo = Parameters<Parameters<PluginServerContext["addHook"]>[1]>[1]["paseo"];
 
 function watchWrites(
-  paseo: PaseoApi,
+  paseo: MonitorPaseo,
   side: PluginHookAgent,
   parentId: string,
   turnId: string | null,

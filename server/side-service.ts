@@ -1,6 +1,5 @@
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
-import { slugify, validateBranchSlug } from "@getpaseo/protocol/branch-slug";
 import {
   SIDE_METADATA_KEY,
   parseSideChatFromAgent,
@@ -74,6 +73,27 @@ export async function resolveProviderModelSpec(
   throw new Error(
     `Could not resolve a model for provider "${agent.provider}" to create a side chat.`,
   );
+}
+
+const MAX_SLUG_LENGTH = 50;
+
+function validateBranchSlug(slug: string): { valid: boolean } {
+  if (!slug || slug.length > 100) return { valid: false };
+  if (!/^[a-z0-9-/]+$/.test(slug)) return { valid: false };
+  if (slug.startsWith("-") || slug.endsWith("-") || slug.includes("--")) return { valid: false };
+  return { valid: true };
+}
+
+function slugify(input: string): string {
+  const slug = input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  if (slug.length <= MAX_SLUG_LENGTH) return slug;
+  const truncated = slug.slice(0, MAX_SLUG_LENGTH);
+  const lastHyphen = truncated.lastIndexOf("-");
+  if (lastHyphen > MAX_SLUG_LENGTH / 2) return truncated.slice(0, lastHyphen);
+  return truncated.replace(/-+$/, "");
 }
 
 /**
