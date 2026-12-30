@@ -5,7 +5,7 @@ Side Work lets you select a passage in a chat, terminal, or file preview and ope
 On desktop or web, highlight text and choose **+ Collect**. Open **Collection · count** above the current chat input to see up to eight unique excerpts. Collecting leaves the clipboard untouched. A full collection asks you to remove an item first.
 
 - Select an excerpt to expand its text, use the arrows to reorder it, or choose the trash icon to remove it. Check individual items or select all.
-- **Copy** preserves the selected excerpts. **Quote** appends them to the current draft without sending. **Side Work** and **Side Ask** let you add instructions before opening a native split. A successful quote or launch removes only the excerpts used, in the order shown.
+- **Copy** preserves the selected excerpts. **Quote** appends them to the current draft without sending. **Side Work** and **Side Ask** immediately open a native right split and prefill the selected excerpts into the side composer so you can type and send directly. A successful quote or launch removes only the excerpts used, in the order shown.
 - The floating toolbar combines the current selection with all collected excerpts for this chat. Use the collection panel to choose a subset.
 - Excerpts are scoped to the host and chat in this window's sessionStorage. They survive a plugin reload when storage is available. With storage disabled they stay in memory only. Closing the window may discard them.
 

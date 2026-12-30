@@ -24,6 +24,8 @@ export interface LaunchSideChatInput {
   sourceLabel?: string;
   selectedExcerpts?: SelectedExcerpt[];
   question?: string;
+  deferPrompt?: boolean;
+  prefillMarkdown?: string;
 }
 
 export interface LaunchSideChatOptions {
@@ -118,7 +120,8 @@ export async function launchSideChat(
   input: LaunchSideChatInput,
   options?: LaunchSideChatOptions,
 ) {
-  const result = await client.rpc(startSideChatRpc, input);
+  const { prefillMarkdown, ...rpcInput } = input;
+  const result = await client.rpc(startSideChatRpc, rpcInput);
   const primaryExcerpt = input.selectedExcerpts?.[0]?.text ?? input.selectedText;
   const primarySource = input.selectedExcerpts?.[0]?.sourceLabel ?? input.sourceLabel;
 
@@ -140,12 +143,32 @@ export async function launchSideChat(
     { placement: { type: result.placement } },
   );
 
+  const shouldPrefill = Boolean(input.deferPrompt && !input.question?.trim());
+  const quoteToPrefill = prefillMarkdown?.trim() || "";
   const hasInitialContent = Boolean(
     input.question?.trim() ||
-      input.selectedText?.trim() ||
-      (input.selectedExcerpts && input.selectedExcerpts.length > 0),
+      (!shouldPrefill &&
+        (input.selectedText?.trim() ||
+          (input.selectedExcerpts && input.selectedExcerpts.length > 0))),
   );
-  if (!hasInitialContent) {
+
+  if (shouldPrefill && quoteToPrefill) {
+    const inserted = await insertQuoteIntoComposer(client, {
+      agentId: result.agentId,
+      markdown: quoteToPrefill,
+      appendToDraft: true,
+      allowFocusedFallback: false,
+      timeoutMs: options?.composerTimeoutMs ?? 1500,
+    });
+    if (!inserted) {
+      const composer = await waitForComposer(
+        client,
+        { agentId: result.agentId },
+        { timeoutMs: 400 },
+      );
+      if (composer) await composer.focus().catch(() => {});
+    }
+  } else if (!hasInitialContent) {
     const composer = await waitForComposer(
       client,
       { agentId: result.agentId },
@@ -318,7 +341,8 @@ export async function applyExcerptBatch(
     | { kind: "copy"; copyText: (text: string) => Promise<void> }
     | { kind: "quote"; agentId: string }
     | { kind: "launch"; mode: SideMode; agentId: string; workspaceId: string;
-        question?: string; onSideChatCreated?: LaunchSideChatOptions["onSideChatCreated"] },
+        question?: string; deferPrompt?: boolean;
+        onSideChatCreated?: LaunchSideChatOptions["onSideChatCreated"] },
 ): Promise<boolean> {
   if (!batch.excerpts.length) return false;
   if (action.kind === "copy") {
@@ -336,6 +360,7 @@ export async function applyExcerptBatch(
     if (!inserted) return false;
   } else {
     const single = batch.excerpts.length === 1 ? batch.excerpts[0] : undefined;
+    const deferPrompt = action.deferPrompt ?? !action.question?.trim();
     await launchSideChat(client, {
       workspaceId: action.workspaceId,
       parentAgentId: action.agentId,
@@ -344,6 +369,8 @@ export async function applyExcerptBatch(
       sourceLabel: single?.sourceLabel,
       selectedExcerpts: single ? undefined : batch.excerpts,
       question: action.question,
+      deferPrompt,
+      prefillMarkdown: deferPrompt ? batch.combinedMarkdown : undefined,
     }, { onSideChatCreated: action.onSideChatCreated });
   }
   tray.remove(...batch.ids);

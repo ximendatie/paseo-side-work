@@ -5,7 +5,7 @@ import {
   type PluginButtonContentProps,
   type PluginClientContext,
 } from "@getpaseo/plugin/client";
-import { copyText, Icon, ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { applyExcerptBatch, type LaunchSideChatOptions } from "./actions";
 import { sideWorkMessages } from "./i18n";
 import { MAX_TRAY_ITEMS, type SelectionTray } from "./selection-tray";
@@ -56,8 +56,6 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
   const [excluded, setExcluded] = useState(new Set<string>());
   const [expanded, setExpanded] = useState<string | null>(null);
   const [confirmClear, setConfirmClear] = useState(false);
-  const [mode, setMode] = useState<"work" | "ask" | null>(null);
-  const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const ids = new Set(items.filter(item => !excluded.has(item.id)).map(item => item.id));
@@ -72,7 +70,7 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
         action === "copy" ? { kind: "copy", copyText } :
         action === "quote" ? { kind: "quote", agentId } : {
           kind: "launch", workspaceId, agentId, mode: action,
-          question: question.trim() || undefined, onSideChatCreated,
+          deferPrompt: true, onSideChatCreated,
         });
       if (!ok) {
         toast.error(t("bar.statusNoComposer"));
@@ -105,12 +103,12 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
       <Pressable accessibilityRole="button" accessibilityLabel={label}
         disabled={disabled} onPress={onPress}
         style={({ pressed }) => ({
-          paddingHorizontal: options.icon ? 5 : 8, paddingVertical: 6, borderRadius: 7,
+          paddingHorizontal: options.icon ? 5 : 9, paddingVertical: 5, borderRadius: 6,
           opacity: disabled ? 0.35 : pressed ? 0.65 : 1,
           backgroundColor: options.primary ? colors.accent : options.icon ? "transparent" : colors.surface2,
         })}>
         {options.icon ? <Icon name={options.icon} size={15} color={color} /> :
-          <Text style={{ fontSize: 12, fontWeight: "500", color }}>{label}</Text>}
+          <Text style={{ fontSize: 12, fontWeight: options.primary ? "500" : "400", color }}>{label}</Text>}
       </Pressable>
     );
   };
@@ -118,7 +116,7 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
   return (
     <View style={{ width: 340, maxWidth: "100%", padding: 12, gap: 10 }}>
       <View style={row}>
-        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 14, flex: 1 }}>
+        <Text style={{ color: colors.foreground, fontWeight: "600", fontSize: 13.5, flex: 1 }}>
           {t("bar.collection", { count: items.length })} / {MAX_TRAY_ITEMS}
         </Text>
         {!!items.length && (confirmClear ? <>
@@ -140,7 +138,7 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
             const open = expanded === item.id;
             const source = item.sourceLabel || t("bar.chat");
             return (
-              <View key={item.id} style={{ padding: 8, gap: 3, borderRadius: 9, borderWidth: 1,
+              <View key={item.id} style={{ padding: 8, gap: 3, borderRadius: 8, borderWidth: 1,
                 borderColor: colors.border, backgroundColor: colors.surface1 }}>
                 <View style={row}>
                   <Pressable accessibilityRole="checkbox" aria-checked={checked} accessibilityState={{ checked }}
@@ -174,22 +172,12 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
           })}
         </ScrollView>
         <Text style={muted}>{t("bar.selected", { count: ids.size })} · {t("bar.usage")}</Text>
-        {mode ? <>
-          <TextInput value={question} onChangeText={setQuestion} placeholder={t("bar.question")}
-            placeholderTextColor={colors.foregroundMuted} multiline editable={!busy}
-            style={{ color: colors.foreground, minHeight: 54, maxHeight: 96, padding: 8,
-              borderWidth: 1, borderRadius: 8, borderColor: colors.border, fontSize: 13 }} />
-          <View style={{ ...row, justifyContent: "flex-end" }}>
-            {button(t("bar.cancel"), () => setMode(null))}
-            {button(t(mode === "work" ? "bar.work" : "bar.ask"), () => void run(mode),
-              { primary: true, disabled: !ids.size })}
-          </View>
-        </> : <View style={{ ...row, flexWrap: "wrap", justifyContent: "space-between" }}>
-          {button(t("bar.work"), () => setMode("work"), { primary: true, disabled: !ids.size })}
-          {button(t("bar.ask"), () => setMode("ask"), { disabled: !ids.size })}
+        <View style={{ ...row, flexWrap: "wrap", justifyContent: "space-between" }}>
+          {button(t("bar.work"), () => void run("work"), { primary: true, disabled: !ids.size })}
+          {button(t("bar.ask"), () => void run("ask"), { disabled: !ids.size })}
           {button(t("bar.quote"), () => void run("quote"), { disabled: !ids.size })}
           {button(t("bar.copy"), () => void run("copy"), { disabled: !ids.size })}
-        </View>}
+        </View>
       </>}
     </View>
   );

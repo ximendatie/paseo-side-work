@@ -444,60 +444,82 @@ const SHADOW_STYLES = `
   all: initial;
   position: fixed;
   z-index: 2147483000;
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-family: var(--paseo-ui-font, var(--fontFamily-ui, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
   pointer-events: auto;
 }
 .shell {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  background: #18181b;
-  color: #f4f4f5;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 10px;
-  padding: 5px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
-  min-width: 260px;
+  gap: 4px;
+  background: var(--colors-popover, #272A29);
+  color: var(--colors-popover-foreground, var(--colors-foreground, #fafafa));
+  border: 1px solid var(--colors-border-accent, rgba(250, 250, 250, 0.08));
+  border-radius: 8px;
+  padding: 3px;
+  box-shadow: 0 4px 12px var(--shadow-md-shadow-color, rgba(0, 0, 0, 0.24)), 0 1px 2px rgba(0, 0, 0, 0.14);
   max-width: 440px;
 }
 .row {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex-wrap: wrap;
+  gap: 2px;
+  flex-wrap: nowrap;
+}
+.sep {
+  width: 1px;
+  height: 14px;
+  margin: 0 3px;
+  background: var(--colors-border-accent, rgba(250, 250, 250, 0.10));
+  flex-shrink: 0;
 }
 button {
   appearance: none;
   border: none;
   background: transparent;
-  color: #e4e4e7;
-  font-size: 12px;
-  font-weight: 500;
-  padding: 5px 8px;
-  border-radius: 7px;
+  color: var(--colors-popover-foreground, var(--colors-foreground, #fafafa));
+  font-family: inherit;
+  -webkit-font-smoothing: inherit;
+  font-size: 12.5px;
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: 0.005em;
+  padding: 5px 9px;
+  border-radius: 5px;
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.12s ease;
+  transition: background 0.12s ease, opacity 0.12s ease;
 }
 button:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: var(--colors-interaction-highlight, rgba(255, 255, 255, 0.08));
+}
+button:active {
+  opacity: 0.78;
+}
+button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 button.primary {
-  background: #2563eb;
-  color: #ffffff;
+  background: var(--colors-accent, #20744A);
+  color: var(--colors-accent-foreground, #ffffff);
+  font-weight: 500;
 }
 button.primary:hover {
-  background: #1d4ed8;
+  background: var(--colors-accent, #20744A);
+  filter: brightness(1.08);
 }
 .tray {
   display: none;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 4px 4px 0;
+  border-top: 1px solid var(--colors-border-accent, rgba(250, 250, 250, 0.07));
+  padding: 4px 5px 2px;
   font-size: 11px;
-  color: #a1a1aa;
+  color: var(--colors-foreground-muted, #A1A5A4);
 }
 .tray.show {
   display: flex;
@@ -509,43 +531,28 @@ button.primary:hover {
   flex-wrap: wrap;
 }
 .chip {
-  background: rgba(37, 99, 235, 0.22);
-  color: #bfdbfe;
-  border-radius: 5px;
+  background: var(--colors-surface3, rgba(255, 255, 255, 0.08));
+  color: var(--colors-foreground-muted, #A1A5A4);
+  border-radius: 4px;
   padding: 2px 6px;
   font-size: 11px;
 }
 .tray-clear {
   font-size: 11px;
   padding: 2px 6px;
-  color: #f87171;
-}
-.prompt-wrap {
-  display: none;
-  flex-direction: column;
-  gap: 6px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 6px;
-}
-.prompt-wrap.open {
-  display: flex;
-}
-.hint {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  font-size: 11px;
-  color: #a1a1aa;
-  padding: 0 2px;
+  color: var(--colors-status-danger, #d8847b);
 }
 .status {
   font-size: 11px;
-  color: #93c5fd;
-  padding: 2px 4px;
+  color: var(--colors-foreground-muted, #A1A5A4);
+  padding: 2px 6px 3px;
   display: none;
 }
 .status.show {
   display: block;
+}
+.status.error {
+  color: var(--colors-status-danger, #d8847b);
 }
 `;
 
@@ -638,7 +645,7 @@ export function installSelectionBar(
     return box;
   };
   let currentSelection: SelectionSnapshot | null = null;
-  let pendingMode: SideMode | null = null;
+  let launching = false;
   let hideTimer: number | null = null;
   let lastMousePoint: { x: number; y: number } | null = null;
 
@@ -652,6 +659,7 @@ export function installSelectionBar(
       <div class="row">
         <button class="primary" data-act="work">${escapeHtml(t("work"))}</button>
         <button data-act="ask">${escapeHtml(t("ask"))}</button>
+        <span class="sep" aria-hidden="true"></span>
         <button data-act="collect">${escapeHtml(t("collect"))}</button>
         <button data-act="quote">${escapeHtml(t("quote"))}</button>
         <button data-act="copy">${escapeHtml(t("copy"))}</button>
@@ -660,40 +668,14 @@ export function installSelectionBar(
         <div class="tray-chips" data-tray-chips></div>
         <button class="tray-clear" data-act="clear-tray">${escapeHtml(t("clearTray"))}</button>
       </div>
-      <div class="prompt-wrap" data-prompt-wrap>
-        <slot name="input"></slot>
-        <div class="hint">
-          <span data-mode-label>${escapeHtml(t("hintDefault"))}</span>
-          <button class="primary" data-act="submit">${escapeHtml(t("submit"))}</button>
-        </div>
-      </div>
       <div class="status" data-status></div>
     </div>
   `;
-
-  const input = doc.createElement("textarea");
-  input.setAttribute("slot", "input");
-  input.rows = 2;
-  input.placeholder = t("placeholder");
-  input.style.setProperty("width", "100%");
-  input.style.setProperty("box-sizing", "border-box");
-  input.style.setProperty("background", "#09090b");
-  input.style.setProperty("color", "#f4f4f5");
-  input.style.setProperty("border", "1px solid rgba(255,255,255,0.16)");
-  input.style.setProperty("border-radius", "6px");
-  input.style.setProperty("padding", "6px 8px");
-  input.style.setProperty("font-size", "12px");
-  input.style.setProperty("font-family", "inherit");
-  input.style.setProperty("resize", "vertical");
-  input.style.setProperty("outline", "none");
-  host.appendChild(input);
   doc.body.appendChild(host);
 
   const clearButton = shadow.querySelector('[data-act="clear-tray"]');
   const trayEl = shadow.querySelector("[data-tray]");
   const trayChipsEl = shadow.querySelector("[data-tray-chips]");
-  const promptWrap = shadow.querySelector("[data-prompt-wrap]");
-  const modeLabel = shadow.querySelector("[data-mode-label]");
   const statusEl = shadow.querySelector("[data-status]");
 
   const isInsideHost = (target: DomNode | null): boolean =>
@@ -720,11 +702,11 @@ export function installSelectionBar(
     trayChipsEl.innerHTML = `${countBadge}${labels}`;
   };
 
-  const setStatus = (text: string | null) => {
+  const setStatus = (text: string | null, isError = false) => {
     if (!statusEl) return;
     if (text) {
       statusEl.textContent = text;
-      statusEl.setAttribute("class", "status show");
+      statusEl.setAttribute("class", isError ? "status show error" : "status show");
     } else {
       statusEl.textContent = "";
       statusEl.setAttribute("class", "status");
@@ -734,10 +716,7 @@ export function installSelectionBar(
   const hideBar = () => {
     host.hidden = true;
     currentSelection = null;
-    pendingMode = null;
-    input.value = "";
-    input.disabled = false;
-    promptWrap?.setAttribute("class", "prompt-wrap");
+    launching = false;
     setStatus(null);
   };
 
@@ -807,28 +786,26 @@ export function installSelectionBar(
     return null;
   };
 
-  const submitSideLaunch = async () => {
-    if (!currentSelection || !pendingMode) return;
+  const launchDirect = async (mode: SideMode) => {
+    if (!currentSelection || launching) return;
     const snap = currentSelection;
-    if (input.disabled) return;
-    const mode = pendingMode;
     const box = tray;
     const packaged = box.packageWith(snap);
-    const question = input.value.trim() || undefined;
-    input.disabled = true;
+    launching = true;
     setStatus(mode === "ask" ? t("statusLaunchingAsk") : t("statusLaunchingWork"));
 
     try {
       const workspaceId = await resolveWorkspaceId(snap.agentId, { throwOnError: true });
       if (!workspaceId) {
         if (currentSelection !== snap) return;
-        setStatus(t("statusNoWorkspace"));
-        input.disabled = false;
+        setStatus(t("statusNoWorkspace"), true);
+        launching = false;
         return;
       }
 
       await applyExcerptBatch(client, box, packaged, {
-        kind: "launch", workspaceId, agentId: snap.agentId, mode, question,
+        kind: "launch", workspaceId, agentId: snap.agentId, mode,
+        deferPrompt: true,
         onSideChatCreated: options?.onSideChatCreated,
       });
       if (currentSelection !== snap) return;
@@ -838,24 +815,9 @@ export function installSelectionBar(
     } catch (error) {
       if (currentSelection !== snap) return;
       const message = error instanceof Error ? error.message : String(error);
-      setStatus(t("statusLaunchFailed", { message }));
-      input.disabled = false;
+      setStatus(t("statusLaunchFailed", { message }), true);
+      launching = false;
     }
-  };
-
-  const openModePrompt = (mode: SideMode) => {
-    pendingMode = mode;
-    if (modeLabel) {
-      modeLabel.textContent = mode === "ask" ? t("hintAsk") : t("hintWork");
-    }
-    promptWrap?.setAttribute("class", "prompt-wrap open");
-    if (currentSelection) {
-      positionBar(currentSelection.rect, {
-        expanded: true,
-        fallbackPoint: currentSelection.fallbackPoint,
-      });
-    }
-    input.focus({ preventScroll: true });
   };
 
   const bindButton = (act: string, handler: () => void | Promise<void>) => {
@@ -871,25 +833,24 @@ export function installSelectionBar(
     });
   };
 
-  bindButton("work", () => openModePrompt("work"));
-  bindButton("ask", () => openModePrompt("ask"));
-  bindButton("submit", () => submitSideLaunch());
+  bindButton("work", () => launchDirect("work"));
+  bindButton("ask", () => launchDirect("ask"));
   bindButton("collect", () => {
-    if (!currentSelection) return;
+    if (!currentSelection || launching) return;
     const res = tray.add({
       text: currentSelection.text,
       markdownQuote: currentSelection.markdownQuote,
       sourceLabel: currentSelection.sourceLabel,
       agentId: currentSelection.agentId,
     });
-    if (res.added && !pendingMode) win.getSelection()?.removeAllRanges();
+    if (res.added) win.getSelection()?.removeAllRanges();
     renderTray();
     positionBar(currentSelection.rect, {
-      expanded: Boolean(pendingMode),
+      expanded: false,
       fallbackPoint: currentSelection.fallbackPoint,
     });
     setStatus(res.added ? t("statusCollected", { count: res.count }) :
-      res.full ? t("statusFull") : t("statusDuplicate"));
+      res.full ? t("statusFull") : t("statusDuplicate"), Boolean(res.full));
   });
   bindButton("clear-tray", () => {
     if (clearButton && clearButton.textContent !== t("confirmClear")) {
@@ -901,7 +862,7 @@ export function installSelectionBar(
     setStatus(null);
   });
   bindButton("quote", async () => {
-    if (!currentSelection) return;
+    if (!currentSelection || launching) return;
     const snap = currentSelection;
     const box = tray;
     const packaged = box.packageWith(snap);
@@ -910,7 +871,7 @@ export function installSelectionBar(
     }).catch(() => false);
     if (currentSelection !== snap) return;
     if (!ok) {
-      setStatus(t("statusNoComposer"));
+      setStatus(t("statusNoComposer"), true);
       return;
     }
     renderTray();
@@ -918,9 +879,9 @@ export function installSelectionBar(
     hideBar();
   });
   bindButton("copy", async () => {
-    if (!currentSelection) return;
+    if (!currentSelection || launching) return;
     if (!options?.copyText) {
-      setStatus(t("statusCopyUnavailable"));
+      setStatus(t("statusCopyUnavailable"), true);
       return;
     }
     const snap = currentSelection;
@@ -930,29 +891,12 @@ export function installSelectionBar(
       await applyExcerptBatch(client, box, packaged, { kind: "copy", copyText: options.copyText });
       if (currentSelection === snap) hideBar();
     } catch {
-      if (currentSelection === snap) setStatus(t("statusCopyFailed"));
+      if (currentSelection === snap) setStatus(t("statusCopyFailed"), true);
     }
   });
 
-  const onInputKeyDown = (event: DomEvent) => {
-    const kb = event as DomKeyboardEvent;
-    if (kb.isComposing) return;
-    if (kb.key === "Escape") {
-      kb.preventDefault();
-      kb.stopPropagation();
-      hideBar();
-      return;
-    }
-    if (kb.key === "Enter" && !kb.shiftKey) {
-      kb.preventDefault();
-      kb.stopPropagation();
-      void submitSideLaunch();
-    }
-  };
-  input.addEventListener("keydown", onInputKeyDown);
-
   const inspectSelection = () => {
-    if (pendingMode) return;
+    if (launching) return;
     if (isForeignHost()) {
       hideBar();
       return;
@@ -1023,7 +967,7 @@ export function installSelectionBar(
       hideBar();
       return;
     }
-    if (kb.shiftKey && !pendingMode) {
+    if (kb.shiftKey && !launching) {
       if (hideTimer !== null) win.clearTimeout(hideTimer);
       hideTimer = win.setTimeout(inspectSelection, 30);
     }
@@ -1031,7 +975,7 @@ export function installSelectionBar(
 
   const onScroll = (event: DomEvent) => {
     if (isInsideHost(event.target)) return;
-    if (!host.hidden && !pendingMode) {
+    if (!host.hidden && !launching) {
       hideBar();
     }
   };
@@ -1040,7 +984,7 @@ export function installSelectionBar(
   // listing historical agents or polling the daemon on timeline updates.
   const syncTabs = () => {
     if (isForeignHost()) {
-      if (!host.hidden && !pendingMode) hideBar();
+      if (!host.hidden && !launching) hideBar();
       return;
     }
     const ids = new Set<string>();
@@ -1080,7 +1024,6 @@ export function installSelectionBar(
     doc.removeEventListener("mousedown", onMouseDown, true);
     doc.removeEventListener("keyup", onKeyUp, true);
     doc.removeEventListener("scroll", onScroll, true);
-    input.removeEventListener("keydown", onInputKeyDown);
     observer?.disconnect();
     for (const entry of mounts.values()) entry.dispose?.();
     mounts.clear();

@@ -90,6 +90,7 @@ export const startSideChatRpc = defineRpc({
     sourceLabel: z.string().optional(),
     selectedExcerpts: z.array(SelectedExcerptSchema).max(12).optional(),
     question: z.string().optional(),
+    deferPrompt: z.boolean().optional(),
   }),
   output: z.object({
     agentId: z.string().min(1),

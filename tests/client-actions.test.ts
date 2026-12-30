@@ -212,6 +212,48 @@ test("launchSideChat registers side controls immediately and focuses empty side 
   assert.equal(sideComposer.focusedCount(), 1);
 });
 
+test("launchSideChat with deferPrompt prefills quoted excerpt into side composer without sending", async () => {
+  const sideComposer = makeComposer("");
+  let rpcPayload: Record<string, unknown> | null = null;
+  let openedPlacement: unknown = null;
+
+  const mockClient = {
+    rpc: async (_contract: unknown, input: Record<string, unknown>) => {
+      rpcPayload = input;
+      return {
+        agentId: "agent_prefill_side",
+        workspaceId: "ws_1",
+        title: "[Side] Backoff",
+        mode: "work",
+        placement: "beside",
+        contextStats: { includedMessages: 2, includedToolCalls: 0, charCount: 40, truncated: false },
+      };
+    },
+    workspaceLayout: () => ({
+      open: (_target: unknown, opts: { placement: unknown }) => {
+        openedPlacement = opts.placement;
+      },
+    }),
+    composers: (selector?: { agentId?: string }) =>
+      selector?.agentId === "agent_prefill_side" ? [sideComposer.composer] : [],
+  } as unknown as PluginClientContext;
+
+  await launchSideChat(mockClient, {
+    workspaceId: "ws_1",
+    parentAgentId: "agent_main",
+    mode: "work",
+    selectedText: "Use exponential backoff",
+    deferPrompt: true,
+    prefillMarkdown: "> Use exponential backoff",
+  });
+
+  assert.equal(rpcPayload?.["deferPrompt"], true);
+  assert.equal("prefillMarkdown" in (rpcPayload ?? {}), false);
+  assert.deepEqual(openedPlacement, { type: "beside" });
+  assert.equal(sideComposer.composer.prompt, "> Use exponential backoff\n\n");
+  assert.equal(sideComposer.focusedCount(), 1);
+});
+
 test("installSideControls filters side-chat labels and processes incremental agent updates without list storms", async () => {
   let listCalls = 0;
   let capturedFilter: unknown = null;

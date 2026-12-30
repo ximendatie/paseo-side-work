@@ -147,6 +147,7 @@ export async function startSideChat(
     sourceLabel?: string;
     selectedExcerpts?: SelectedExcerpt[];
     question?: string;
+    deferPrompt?: boolean;
   },
   ctx: PluginHandlerContext,
   settings: SideWorkSettings,
@@ -171,13 +172,16 @@ export async function startSideChat(
     parentTitle: parentAgent.title,
   });
 
-  const initialPrompt = buildSideInitialPrompt({
-    mode: input.mode,
-    selectedText: input.selectedText,
-    sourceLabel: input.sourceLabel,
-    selectedExcerpts: excerpts,
-    question: input.question,
-  });
+  const initialPrompt =
+    input.deferPrompt && !input.question?.trim()
+      ? undefined
+      : buildSideInitialPrompt({
+          mode: input.mode,
+          selectedText: input.selectedText,
+          sourceLabel: input.sourceLabel,
+          selectedExcerpts: excerpts,
+          question: input.question,
+        });
 
   const baseLabels: Record<string, string> = {
     "side-work.role": "side-chat",

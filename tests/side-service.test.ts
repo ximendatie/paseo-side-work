@@ -408,3 +408,61 @@ test("promoteSideChat passes semantic branchName and optionally archives source 
   assert.equal(res.archivedSource, true);
   assert.equal(archivedCalled, true);
 });
+
+test("startSideChat with deferPrompt keeps parent context in systemPrompt and leaves initial prompt empty", async () => {
+  let createdPayload: Record<string, unknown> | null = null;
+  const ctx = {
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: {
+              id: "agent_parent",
+              workspaceId: "ws_main",
+              provider: "codex",
+              model: "gpt-5.4",
+              title: "Refactor HTTP",
+              cwd: "/repo",
+              thinkingOptionId: "low",
+              options: null,
+            },
+          }),
+          current: () => null,
+          timeline: {
+            refetch: async () => ({
+              entries: [{ item: { type: "user_message", text: "Check retry logic" } }],
+            }),
+          },
+        }),
+      },
+      workspaces: {
+        ref: () => ({
+          agents: {
+            create: async (payload: Record<string, unknown>) => {
+              createdPayload = payload;
+              return { id: "agent_side_deferred" };
+            },
+          },
+        }),
+      },
+    },
+  } as unknown as PluginHandlerContext;
+
+  const res = await startSideChat(
+    {
+      workspaceId: "ws_main",
+      parentAgentId: "agent_parent",
+      mode: "ask",
+      selectedText: "Use exponential backoff with jitter",
+      deferPrompt: true,
+    },
+    ctx,
+    DEFAULT_SIDE_WORK_SETTINGS,
+  );
+
+  assert.equal(res.agentId, "agent_side_deferred");
+  assert.equal(createdPayload?.["prompt"], undefined);
+  const config = createdPayload?.["config"] as { systemPrompt?: string } | undefined;
+  assert.match(config?.systemPrompt ?? "", /Use exponential backoff with jitter/);
+  assert.match(config?.systemPrompt ?? "", /Check retry logic/);
+});
