@@ -6,6 +6,7 @@ export interface CollectedExcerpt {
   readonly markdownQuote: string;
   readonly sourceLabel?: string;
   readonly agentId: string;
+  readonly anchor?: SelectedExcerpt["anchor"];
 }
 
 export const MAX_TRAY_ITEMS = 8;
@@ -73,7 +74,7 @@ export class SelectionTray {
     }
     if (this.size >= MAX_TRAY_ITEMS) return { added: false, count: this.size, full: true };
     const { agentId, markdownQuote, sourceLabel } = input;
-    this.update([...this.items, { id: `ex-${++this.seq}`, text, agentId, markdownQuote, sourceLabel }]);
+    this.update([...this.items, { id: `ex-${++this.seq}`, text, agentId, markdownQuote, sourceLabel, anchor: input.anchor }]);
     return { added: true, count: this.size };
   }
 
@@ -119,6 +120,7 @@ export class SelectionTray {
     const excerpts: SelectedExcerpt[] = combined.map((item) => ({
       text: item.text,
       sourceLabel: item.sourceLabel,
+      ...(item.anchor && { anchor: item.anchor }),
     }));
 
     const combinedMarkdown =

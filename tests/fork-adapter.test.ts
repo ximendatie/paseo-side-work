@@ -22,8 +22,8 @@ test("classifyForkProvider and encodeClaudeProjectPath normalize provider and wo
   assert.equal(classifyForkProvider("opencode"), null);
 
   assert.equal(
-    encodeClaudeProjectPath("/Volumes/2TSSD/Projects/paseo-side-work"),
-    "-Volumes-2TSSD-Projects-paseo-side-work",
+    encodeClaudeProjectPath("/Volumes/Example/Projects/demo-app"),
+    "-Volumes-Example-Projects-demo-app",
   );
 });
 

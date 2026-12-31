@@ -17,6 +17,7 @@ interface TrackedAgent {
   workspaceId: string;
   meta: SideChatMetadata;
   pill: PluginButtonRegistration<PluginText>;
+  removeQuote?: () => void;
 }
 
 export interface SideControlsHandle {
@@ -25,6 +26,7 @@ export interface SideControlsHandle {
 }
 
 export interface SideControlsOptions {
+  mountQuote?: (client: PluginClientContext, agentId: string, workspaceId: string, meta: SideChatMetadata) => (() => void) | undefined;
   copyText?: MergeBackOptions["copyText"];
 }
 
@@ -50,6 +52,7 @@ export function installSideControls(
     notices.dismiss(agentId);
     const existing = tracked.get(agentId);
     if (!existing) return;
+    existing.removeQuote?.();
     existing.pill.remove();
     tracked.delete(agentId);
   };
@@ -61,13 +64,16 @@ export function installSideControls(
       existing &&
       existing.workspaceId === workspaceId &&
       existing.meta.mode === meta.mode &&
-      existing.meta.parentAgentId === meta.parentAgentId
+      existing.meta.parentAgentId === meta.parentAgentId &&
+      (!meta.quotedMessageIds || meta.quotedMessageIds.join() === existing.meta.quotedMessageIds?.join()) &&
+      (!meta.origins || existing.meta.origins) &&
+      (!meta.contextStats || existing.meta.contextStats) &&
+      (!meta.selectedExcerpt || existing.meta.selectedExcerpt === meta.selectedExcerpt)
     ) {
       return;
     }
     if (existing) {
-      existing.pill.remove();
-      tracked.delete(agentId);
+      removePill(agentId);
     }
 
     const modeLabel =
@@ -90,6 +96,7 @@ export function installSideControls(
       }
     };
 
+    const removeQuote = options?.mountQuote?.(client, agentId, workspaceId, meta);
     const pill = client.addComposerPill({
       id: `side-controls-${agentId}`,
       workspaceId,
@@ -199,7 +206,7 @@ export function installSideControls(
       },
     });
     pillRef = pill;
-    tracked.set(agentId, { workspaceId, meta, pill });
+    tracked.set(agentId, { workspaceId, meta, pill, removeQuote });
   };
 
   const syncSingleAgent = (agent: AgentLike) => {
@@ -288,6 +295,7 @@ export function installSideControls(
     unsubscribeList?.();
     unsubscribeList = null;
     for (const item of tracked.values()) {
+      item.removeQuote?.();
       item.pill.remove();
     }
     tracked.clear();

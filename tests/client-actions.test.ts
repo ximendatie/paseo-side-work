@@ -6,6 +6,7 @@ import type {
   PluginWorkspaceLayoutState,
 } from "@getpaseo/plugin/client";
 import {
+  applyExcerptBatch,
   launchSideChat,
   resolveParentTabAction,
   runMergeBack,
@@ -13,6 +14,8 @@ import {
 } from "../client/actions.ts";
 import { commandIds, slashNames } from "../client/command-ids.ts";
 import { installSideControls } from "../client/side-controls.ts";
+import { SelectionTray } from "../client/selection-tray.ts";
+import { QUOTE_SOURCE, quoteItem } from "../shared/branch-quote.ts";
 
 function makeComposer(initialPrompt = ""): {
   composer: PluginComposer;
@@ -251,7 +254,7 @@ test("launchSideChat with deferPrompt prefills quoted excerpt into side composer
   assert.equal("prefillMarkdown" in (rpcPayload ?? {}), false);
   assert.deepEqual(openedPlacement, { type: "beside" });
   assert.equal(sideComposer.composer.prompt, "> Use exponential backoff\n\n");
-  assert.equal(sideComposer.focusedCount(), 1);
+  assert.equal(sideComposer.focusedCount(), 2); // Mount, then position the caret after paint.
 });
 
 test("installSideControls filters side-chat labels and processes incremental agent updates without list storms", async () => {
@@ -426,4 +429,172 @@ test("desktop command IDs are valid and default commands leave Side Chat aliases
   for (const id of ids) assert.match(id, /^[a-z][a-z0-9_-]*$/);
   const names = Object.values(slashNames);
   assert.equal(new Set([...names, "side", "btw", "fork"]).size, names.length + 3);
+});
+
+const draftInput = {
+  workspaceId: "w", parentAgentId: "parent", mode: "ask" as const,
+  selectedText: "first\nsecond", deferPrompt: true,
+};
+const draftResult = { agentId: "side", workspaceId: "w", placement: "beside", mode: "ask" };
+
+test("the quote preview precedes creation, then hands off to the native chat and its mounted draft", async () => {
+  const events: string[] = [];
+  let draft = "";
+  let caret = 0;
+  const client = {
+    rpc: async () => {
+      events.push("rpc");
+      return draftResult;
+    },
+    workspaceLayout: () => ({
+      open(target: unknown) {
+        assert.deepEqual(target, { panelId: "paseo/agent", params: { agentId: "side" } });
+        events.push("open");
+        return { tabId: "side-tab" };
+      },
+      get: () => ({ focusedTabId: "side-tab" }),
+    }),
+    composers: (selector: unknown) => {
+      assert.deepEqual(selector, { agentId: "side" });
+      return [{
+        prompt: draft,
+        focus: async (opts?: { selection: { end: number } }) => {
+          if (!opts) draft = "typed while opening";
+          else caret = opts.selection.end;
+        },
+        setPrompt: (value: string) => {
+          setTimeout(() => { draft = value; }, 5);
+        },
+      }];
+    },
+  } as unknown as PluginClientContext;
+  const res = await launchSideChat(client, draftInput, {
+    showPreview: () => {
+      events.push("preview");
+      return { isOpen: () => true, close: () => { events.push("close"); } };
+    },
+  });
+  assert.deepEqual(events, ["preview", "rpc", "open", "close"]);
+  assert.equal(res.prefilled, true);
+  assert.equal(draft, "> first\n> second\n\ntyped while opening");
+  assert.equal(caret, draft.length);
+});
+
+test("closing a preview never reopens it and a failed create cleans it up", async () => {
+  let cleaned = 0;
+  const options = { showPreview: () => ({
+    isOpen: () => false, close: () => { cleaned++; },
+  }) };
+  const client = {
+    rpc: async () => draftResult,
+    workspaceLayout: () => assert.fail("do not reopen a dismissed tab"),
+  } as unknown as PluginClientContext;
+  assert.equal((await launchSideChat(client, draftInput, options)).prefilled, false);
+  client.rpc = async () => { throw new Error("provider down"); };
+  await assert.rejects(launchSideChat(client, draftInput, options), /provider down/);
+  assert.equal(cleaned, 2);
+});
+
+test("a late composer is still prefilled after the old 1.5 second deadline", async () => {
+  const side = makeComposer();
+  const ready = Date.now() + 1550;
+  const client = {
+    rpc: async () => draftResult,
+    workspaceLayout: () => ({ open: () => undefined }),
+    composers: () => Date.now() >= ready ? [side.composer] : [],
+  } as unknown as PluginClientContext;
+  assert.equal((await launchSideChat(client, draftInput)).prefilled, true);
+  assert.equal(side.composer.prompt, "> first\n> second\n\n");
+});
+
+type Attachment = PluginComposer["attachments"][number];
+function nativeQuoteClient(initial: Attachment[] = [], accept = true) {
+  const attachments = [...initial];
+  const writes: Attachment[] = [];
+  const requests: Record<string, unknown>[] = [];
+  const side = makeComposer("确认吗？");
+  const client = {
+    paseo: { agents: { ref: (id: string) => {
+      assert.equal(id, "parent");
+      return { address: { serverId: "host" } };
+    } } },
+    rpc: async (_contract: unknown, input: Record<string, unknown>) => {
+      requests.push(input);
+      return { ...draftResult, sideMeta: { structuredQuote: true } };
+    },
+    workspaceLayout: () => ({
+      open: () => ({ tabId: "branch" }),
+      get: () => ({ focusedTabId: "branch" }),
+    }),
+    composers: (selector: unknown) => {
+      assert.deepEqual(selector, { agentId: "side" });
+      return [{
+        ...side.composer,
+        attachments: [...attachments],
+        addAttachment: (attachment: Attachment) => {
+          writes.push(attachment);
+          if (accept) attachments.push(attachment);
+        },
+      }];
+    },
+  } as unknown as PluginClientContext;
+  return { client, attachments, writes, requests, side };
+}
+
+test("a selected tray excerpt becomes a native attachment, preserving typed text and unrelated drafts", async () => {
+  const tray = new SelectionTray();
+  const anchor = { messageId: "msg1", before: "private context", occurrence: 1 };
+  tray.add({ agentId: "parent", text: "selected", markdownQuote: "> selected", anchor });
+  tray.add({ agentId: "parent", text: "unselected", markdownQuote: "> unselected" });
+  const batch = tray.packageWith(null, new Set([tray.list()[0]!.id]));
+  const other = { sourceId: QUOTE_SOURCE, item: quoteItem("host", "parent", "other", [{ text: "existing" }]) };
+  const { client, side, requests, writes, attachments } = nativeQuoteClient([other]);
+  const ok = await applyExcerptBatch(client, tray, batch, {
+    kind: "launch", mode: "ask", agentId: "parent", workspaceId: "w",
+  });
+  assert.equal(ok, true);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].structuredQuote, true);
+  assert.equal(requests[0].deferPrompt, true);
+  assert.equal("prefillMarkdown" in requests[0], false);
+  assert.deepEqual(requests[0].selectedExcerpts, batch.excerpts);
+  assert.deepEqual(batch.excerpts[0].anchor, anchor);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].sourceId, QUOTE_SOURCE);
+  assert.equal(writes[0].item.text, "selected");
+  assert.deepEqual(attachments, [other, writes[0]]);
+  assert.equal(side.composer.prompt, "确认吗？");
+  assert.deepEqual(side.inserted, []);
+  assert.equal(side.focusedCount(), 1);
+  assert.deepEqual(tray.list().map(e => e.text), ["unselected"]);
+});
+
+test("a direct selection keeps its source label but never sends the Markdown preview", async () => {
+  const { client, side, writes, requests } = nativeQuoteClient();
+  const result = await launchSideChat(client, {
+    ...draftInput, structuredQuote: true, sourceLabel: "example.ts", prefillMarkdown: "> preview only",
+  });
+  assert.equal(result.prefilled, true);
+  assert.equal("prefillMarkdown" in requests[0], false);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].item.text, "example.ts\nfirst\nsecond");
+  assert.equal(side.composer.prompt, "确认吗？");
+});
+
+test("a restored quote is not attached a second time", async () => {
+  const restored = { sourceId: QUOTE_SOURCE, item: quoteItem("host", "parent", "side", [{ text: draftInput.selectedText }]) };
+  const { client, writes, attachments } = nativeQuoteClient([restored]);
+  const result = await launchSideChat(client, { ...draftInput, structuredQuote: true });
+  assert.equal(result.prefilled, true);
+  assert.equal(writes.length, 0);
+  assert.deepEqual(attachments, [restored]);
+});
+
+test("a removed quote is not reinserted or confirmed by an unrelated source with the same item ID", async () => {
+  const unrelated = { sourceId: "other", item: quoteItem("host", "parent", "side", [{ text: "other" }]) };
+  const { client, writes, side } = nativeQuoteClient([unrelated], false);
+  const result = await launchSideChat(client, { ...draftInput, structuredQuote: true }, { composerTimeoutMs: 70 });
+  assert.equal(result.prefilled, false);
+  assert.equal(writes.length, 1);
+  assert.equal(side.composer.prompt, "确认吗？");
 });

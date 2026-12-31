@@ -18,7 +18,7 @@ const MAX_TOOL_SUMMARY_CHARS = 360;
 export function truncateText(input: string, maxChars: number): string {
   const clean = input.trim();
   if (clean.length <= maxChars) return clean;
-  return `${clean.slice(0, Math.max(0, maxChars - 1))}…`;
+  return `${clean.slice(0, Math.max(0, maxChars - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
 function summarizeUnknown(value: unknown, maxChars: number): string | null {
@@ -254,20 +254,21 @@ export function normalizeSelectedExcerpts(input: {
   const out: SelectedExcerpt[] = [];
   const seen = new Set<string>();
 
-  const pushExcerpt = (text: string | undefined, sourceLabel?: string) => {
+  const pushExcerpt = ({ text, sourceLabel, anchor }: SelectedExcerpt) => {
     const clean = text?.trim();
     if (!clean || seen.has(clean)) return;
     seen.add(clean);
-    out.push({ text: clean, sourceLabel: sourceLabel?.trim() || undefined });
+    out.push({ text: clean, sourceLabel: sourceLabel?.trim() || undefined, ...(anchor && { anchor }) });
   };
 
-  if (input.selectedExcerpts && input.selectedExcerpts.length > 0) {
-    for (const excerpt of input.selectedExcerpts) {
-      pushExcerpt(excerpt.text, excerpt.sourceLabel);
-    }
-  }
-  pushExcerpt(input.selectedText, input.sourceLabel);
+  input.selectedExcerpts?.forEach(pushExcerpt);
+  if (input.selectedText) pushExcerpt({ text: input.selectedText, sourceLabel: input.sourceLabel });
   return out;
+}
+
+// Use the same text budget for persisted navigation targets and prompt excerpts.
+export function excerptCharBudget(count: number): number {
+  return count <= 1 ? 4000 : Math.max(600, Math.floor(4500 / count));
 }
 
 export function buildSideTitle(input: {
@@ -330,14 +331,14 @@ export function buildSideSystemPrompt(input: {
   }
 
   const excerpts = normalizeSelectedExcerpts(input);
+  const perBudget = excerptCharBudget(excerpts.length);
   if (excerpts.length === 1) {
     const only = excerpts[0]!;
     const label = only.sourceLabel ? ` (${only.sourceLabel})` : "";
     sections.push(
-      `Selected excerpt that started this side chat${label}:\n"""\n${truncateText(only.text, 4000)}\n"""`,
+      `Selected excerpt that started this side chat${label}:\n"""\n${truncateText(only.text, perBudget)}\n"""`,
     );
   } else if (excerpts.length > 1) {
-    const perBudget = Math.max(600, Math.floor(4500 / excerpts.length));
     const blocks = excerpts.map((item, idx) => {
       const label = item.sourceLabel ? ` (${item.sourceLabel})` : "";
       return `[Excerpt ${idx + 1}${label}]\n"""\n${truncateText(item.text, perBudget)}\n"""`;

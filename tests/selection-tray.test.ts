@@ -140,3 +140,29 @@ test("quote appends to a selected draft in the owning composer, then removes onl
   assert.equal(draft, "preserve me\n\n> two\n\n");
   assert.deepEqual(tray.list().map(item => item.text), ["one"]);
 });
+
+test("a lost composer write preserves the whole collection and never overwrites subsequent typing", async () => {
+  const tray = new SelectionTray(address);
+  tray.add(clip("first"));
+  tray.add(clip("second"));
+  let prompt = "";
+  let writes = 0;
+  let preview = "";
+  const client = {
+    rpc: async () => ({ workspaceId: "w", agentId: "side", mode: "work", placement: "beside" }),
+    workspaceLayout: () => ({ open: () => undefined }),
+    composers(selector: unknown) {
+      assert.deepEqual(selector, { agentId: "side" });
+      return [{ prompt, focus: async () => {}, setPrompt: () => { writes++; prompt = "new typing"; } }];
+    },
+  } as unknown as PluginClientContext;
+  const ok = await applyExcerptBatch(client, tray, tray.packageWith(null), {
+    kind: "launch", mode: "work", agentId: "a1", workspaceId: "w",
+    onSideChatCreated: (_id, _workspaceId, meta) => { preview = meta.selectedExcerpt!; },
+  });
+  assert.equal(preview, "1. first\n\n2. second");
+  assert.equal(ok, false);
+  assert.equal(prompt, "new typing");
+  assert.equal(writes, 1);
+  assert.equal(tray.size, 2);
+});

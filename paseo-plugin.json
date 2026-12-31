@@ -1,7 +1,7 @@
 {
   "id": "side-work",
   "name": "Side Work",
-  "description": "Select chat, terminal, or file excerpts to spin up a native right-split side chat with full tool context, then merge conclusions back or promote to a standalone worktree.",
+  "description": "Select chat, terminal, or file excerpts to spin up a native right-split side chat with recent conversation and tool summaries, then merge conclusions back or promote to a standalone worktree.",
   "icon": "assets/icon.png",
   "media": [
     "assets/collection-panel.png",
@@ -12,7 +12,7 @@
   },
   "translations": {
     "zh-CN": {
-      "description": "划词选段一键在右侧原生分屏继续工作或只读快问，继承含工具调用的完整上下文，支持一键回流主线程（Merge Back）或升格独立 Worktree。"
+      "description": "划词选段一键在右侧原生分屏继续工作或只读快问，继承近期对话与工具调用摘要，支持一键回流主线程（Merge Back）或升格独立 Worktree。"
     }
   }
 }

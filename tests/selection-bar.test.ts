@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  captureOrigin,
   computeBarPosition,
   formatSelectionAsMarkdown,
   HOST_SELECTORS,
@@ -292,13 +293,13 @@ test("SelectionTray collects, deduplicates, caps at MAX_TRAY_ITEMS, and packages
 });
 
 test("parseHostRoute and isForeignHostRoute isolate multi-host selections and extract same-host workspace fallback", () => {
-  const wsRoute = parseHostRoute({ pathname: "/h/srv_BTTdt29BAIg1/workspace/wks_9820cee39f6107d6" });
+  const wsRoute = parseHostRoute({ pathname: "/h/srv_exampleMain/workspace/wks_exampleProject" });
   assert.deepEqual(wsRoute, {
-    serverId: "srv_BTTdt29BAIg1",
-    workspaceId: "wks_9820cee39f6107d6",
+    serverId: "srv_exampleMain",
+    workspaceId: "wks_exampleProject",
   });
-  assert.equal(isForeignHostRoute(wsRoute, "srv_BTTdt29BAIg1"), false);
-  assert.equal(isForeignHostRoute(wsRoute, "srv_ATbgfJp9aIB7"), true);
+  assert.equal(isForeignHostRoute(wsRoute, "srv_exampleMain"), false);
+  assert.equal(isForeignHostRoute(wsRoute, "srv_exampleOther"), true);
   assert.equal(isForeignHostRoute(wsRoute, null), false);
 
   const hashRoute = parseHostRoute({ pathname: "/", hash: "#/h/srv_1%20a/workspace/wks_2%2Fb" });
@@ -307,15 +308,35 @@ test("parseHostRoute and isForeignHostRoute isolate multi-host selections and ex
     workspaceId: "wks_2/b",
   });
 
-  const agentOnlyRoute = parseHostRoute({ pathname: "/h/srv_ATbgfJp9aIB7/agent/ag_123" });
+  const agentOnlyRoute = parseHostRoute({ pathname: "/h/srv_exampleOther/agent/ag_123" });
   assert.deepEqual(agentOnlyRoute, {
-    serverId: "srv_ATbgfJp9aIB7",
+    serverId: "srv_exampleOther",
     workspaceId: null,
   });
-  assert.equal(isForeignHostRoute(agentOnlyRoute, "srv_BTTdt29BAIg1"), true);
+  assert.equal(isForeignHostRoute(agentOnlyRoute, "srv_exampleMain"), true);
 
   assert.deepEqual(parseHostRoute({ pathname: "/settings" }), {
     serverId: null,
     workspaceId: null,
   });
+});
+
+test("a selection attaches to the exact message and stays unanchored across messages", () => {
+  const start = new MockEl({});
+  const end = new MockEl({});
+  const body = new MockEl({ matches: [HOST_SELECTORS.messageText], children: [start], textContent: "one two one" });
+  new MockEl({ matches: [HOST_SELECTORS.historyRow], children: [body], attrs: { "data-message-id": "m" } });
+  const range = {
+    commonAncestorContainer: body, startContainer: start, startOffset: 8, endContainer: start, endOffset: 11,
+    cloneRange() {
+      let offset = 0;
+      return {
+        selectNodeContents() {}, setEnd(_node: unknown, at: number) { offset = at; },
+        toString: () => body.textContent!.slice(0, offset),
+      };
+    },
+    getBoundingClientRect() { throw new Error("geometry is not needed"); },
+  };
+  assert.deepEqual(captureOrigin(range), { messageId: "m", before: "onetwo", after: "", occurrence: 1 });
+  assert.equal(captureOrigin({ ...range, endContainer: end }), undefined);
 });

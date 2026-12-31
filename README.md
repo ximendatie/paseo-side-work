@@ -13,7 +13,9 @@
 - **Selection Toolbar (Desktop & Web):** Highlight text in any chat, terminal, or file preview to trigger **Side Work**, **Side Ask**, **+ Collect**, **Quote**, or **Copy**.
 - **Persistent Collection Panel:** Click **+ Collect** to stage up to 8 unique excerpts per chat without touching the clipboard. Open **Collection · N** above the composer to expand, reorder, filter, copy, quote into your draft, or batch-launch a side chat.
 - **Native Right-Split Pane:** Opens Paseo's built-in agent view in the `beside` split pane so tool cards, diffs, permissions, and interactive outputs work natively.
-- **Context Inheritance:** Attempts native Claude Code / Codex session forking on hosts that support session import, and smoothly falls back to a configurable 24k tool-aware timeline engine (messages, shell exit codes, file reads/edits, search results, todos, and errors).
+- **Start typing immediately** on desktop and web when opening a side chat from the selection toolbar or Collection. You can remove the quote attachment and use **Shift+Enter** for a new line. **Enter** or the send arrow queues your message until the native chat opens. Unconfirmed drafts stay unsent.
+- **Quoted passages** link back to the parent chat. Click a sent quote to locate its source, or use the branch link beside the original passage to reopen the same chat after closing its tab. If an older or unloaded message cannot be located, the plugin opens the parent chat and displays a notice.
+- **Parent context** appears in the side header. Expand it for snapshot statistics. Side chats opened from selections inherit up to 24,000 characters of recent history by default. Removing a quote leaves this history intact. Later messages do not sync automatically. Slash commands can also use native Claude Code or Codex forks on supported hosts.
 - **Two Modes:**
   - **Side Work (`/side-work`):** Full coding and tool usage scoped to the side task.
   - **Side Ask (`/side-ask`, optional `/btw`):** Read-only follow-up prompt without interrupting the main agent.
@@ -62,7 +64,9 @@ All actions are also available in the **Command Center** (recommended on iOS and
 - **划词浮层（桌面端 & Web）：** 划选任意文字即可一键发起 **侧边干活**、**只读快问**、**+ 收集**、**引用** 或 **复制**。
 - **常驻收集箱：** 点 **+ 收集** 可在当前会话暂存最多 8 段不重复片段（不占用剪贴板）。点击输入框上方的 **收集箱 · N**，可展开全文、排序、勾选、批量复制、追加引用或打包发给侧边聊。
 - **原生右侧分屏：** 直接调用 Paseo 原生分屏（`beside`）承载内置聊天视图，完整保留工具卡片、Diff、权限审批与交互组件。
-- **上下文继承：** 支持原生会话导入的宿主机优先尝试 Claude Code / Codex 真 Fork，在 Paseo 0.19.2 上平滑降级到 24k 工具感知 Timeline 引擎（含命令退出码、文件读写、搜索、待办与报错摘要）。
+- **启动时即可输入**。在桌面端或网页端，从划词浮层或收集箱打开支线后，就能输入正文、移除引用附件。按 **Shift+Enter** 换行，按 **Enter** 或点击发送箭头将消息加入队列，切换到原生聊天后发出。未确认的草稿不会自动发送。
+- **选段引用** 可点击定位主任务原文，关闭侧边标签后可从原文旁的支线入口重开同一会话。旧消息缺少定位信息或尚未加载时，插件会返回主任务并提示你。
+- **上下文继承** 可在支线顶部查看来源和快照统计。划词创建的支线默认带入最多 24,000 字符的近期记录。取消引用仍保留这份快照，后续消息不会自动同步。支持原生会话导入的宿主可通过斜杠命令尝试克隆 Claude Code 或 Codex 会话。
 - **可控收口与提醒：** 侧边聊内置 **Merge Back**（回填结论到主会话输入框）、**Promote**（升格至 `side/<slug>` 独立 Git Worktree）与 **归档关闭**；主会话支持侧边回复完成提示与同文件编辑冲突提醒。
 
 ### 安装

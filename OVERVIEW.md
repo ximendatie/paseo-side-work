@@ -1,17 +1,25 @@
 Side Work lets you select a passage in a chat, terminal, or file preview and open a full native Paseo side chat in a right-hand split pane without interrupting or cluttering your main agent session.
 
+## Follow a branch
+
+On desktop and web, choose **Side Ask** or **Side Work** from the selection toolbar or Collection. While the agent starts, you can type in the right pane and remove the quote attachment. Press **Shift+Enter** for a new line. Press **Enter** or click the send arrow to queue the message for delivery when Paseo’s native chat opens. Without confirmation, your text stays in the draft.
+
+The header shows the parent chat. Expand the context details to see when the snapshot was taken and how many messages and tool calls it includes. Removing the attachment leaves the snapshot intact, so the passage may still appear in recent history. Later parent messages do not sync automatically.
+
+Click the quote in a sent message to find the original passage in the parent chat. After closing the side tab, use the branch link beside that passage to reopen the same conversation. Older chats may lack a precise location. If the passage cannot be found, for example because Paseo has not loaded that part of the conversation, Side Work opens the parent chat and displays a notice.
+
 ## Collection
 
 On desktop or web, highlight text and choose **+ Collect**. Open **Collection · count** above the current chat input to see up to eight unique excerpts. Collecting leaves the clipboard untouched. A full collection asks you to remove an item first.
 
 - Select an excerpt to expand its text, use the arrows to reorder it, or choose the trash icon to remove it. Check individual items or select all.
-- **Copy** preserves the selected excerpts. **Quote** appends them to the current draft without sending. **Side Work** and **Side Ask** immediately open a native right split and prefill the selected excerpts into the side composer so you can type and send directly. A successful quote or launch removes only the excerpts used, in the order shown.
+- **Copy** keeps all excerpts. **Quote** appends text to the current draft. **Side Work** and **Side Ask** attach the selected excerpts to a new side chat. The collection removes only the excerpts successfully inserted or attached.
 - The floating toolbar combines the current selection with all collected excerpts for this chat. Use the collection panel to choose a subset.
 - Excerpts are scoped to the host and chat in this window's sessionStorage. They survive a plugin reload when storage is available. With storage disabled they stay in memory only. Closing the window may discard them.
 
 ## How it works
 
-When you trigger a side chat from selected text (or multiple excerpts collected into the selection tray) or via `/side-work` and `/side-ask` (with an optional `/btw` alias in settings to avoid colliding with `paseo-sidechat`), the plugin daemon inherits parent context automatically: on Paseo hosts exposing native session import it attempts to clone Claude Code / Codex transcripts with provider-dependent cache reuse, and on Paseo 0.19.2 it smoothly falls back to a configurable 24k tool-aware timeline engine (user/assistant turns, shell exit codes, file reads/edits, search counts, todos, and errors). It opens Paseo's built-in agent view in the `beside` split pane so tool cards, diffs, permissions, and interactive outputs work natively.
+For selections and collections, Side Work reads up to 120 recent parent timeline entries by default and keeps up to 24,000 characters of messages, tool summaries, todos and errors. With `/side-work`, `/side-ask` or the optional `/btw` alias, hosts supporting native session import can also attempt a Claude Code or Codex fork according to your settings. Chat uses Paseo’s native agent view with tool cards, diffs, permissions and interactive outputs.
 
 Two operating modes are provided:
 

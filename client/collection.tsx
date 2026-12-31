@@ -48,7 +48,7 @@ export function mountCollection(props: CollectionProps) {
 type Action = "work" | "ask" | "copy" | "quote";
 type PanelProps = CollectionProps & Pick<PluginButtonContentProps, "theme" | "close">;
 
-function Collection({ client, agentId, workspaceId, tray, theme, close, onSideChatCreated }: PanelProps) {
+function Collection({ client, agentId, workspaceId, tray, theme, close, onSideChatCreated, showPreview }: PanelProps) {
   const items = useSyncExternalStore(tray.subscribe, tray.list);
   const { t } = useTranslation(sideWorkMessages);
   const toast = useToast();
@@ -63,6 +63,7 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
   const run = async (action: Action) => {
     if (!ids.size || running.current) return;
     const batch = tray.packageWith(null, ids);
+    let closed = false;
     running.current = true;
     setBusy(true);
     try {
@@ -71,16 +72,24 @@ function Collection({ client, agentId, workspaceId, tray, theme, close, onSideCh
         action === "quote" ? { kind: "quote", agentId } : {
           kind: "launch", workspaceId, agentId, mode: action,
           deferPrompt: true, onSideChatCreated,
+          showPreview: input => {
+            const preview = showPreview?.(input);
+            if (preview) {
+              closed = true;
+              close();
+            }
+            return preview;
+          },
         });
       if (!ok) {
-        toast.error(t("bar.statusNoComposer"));
+        toast.error(t(action === "quote" ? "bar.statusNoComposer" : "bar.statusNoPrefill"));
         return;
       }
       if (action === "copy") {
         toast.show(t("bar.copied"), { variant: "success" });
         return;
       }
-      close();
+      if (!closed) close();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       toast.error(action === "copy" ? t("bar.statusCopyFailed") :

@@ -1,3 +1,4 @@
+import { quoteItem, searchBranchQuote } from "./shared/branch-quote";
 import { installSideMonitor } from "./server/side-monitor";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
@@ -33,6 +34,21 @@ export default function contribute(server: PluginServerContext) {
   void settingsStore.read().then(syncSettings).catch(() => {});
   const stopSettings = settingsStore.subscribe(syncSettings);
   const stopMonitor = installSideMonitor(server, () => currentSettings);
+
+  // The native attachment picker can retrieve a branch by ID, never list
+  // excerpts across unrelated workspaces on an empty query.
+  server.handle(searchBranchQuote, async ({ query }, { paseo }) => {
+    const link = /^paseo:\/\/h\/([^/]+)\/agent\/([^/]+)$/.exec(query.trim());
+    const id = link?.[2] ?? query.trim();
+    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(id)) return { items: [] };
+    const handle = paseo.agents.ref(id);
+    if (link && link[1] !== encodeURIComponent(handle.address.serverId)) return { items: [] };
+    const agent = (await handle.refresh())?.agent;
+    if (!agent || agent.archivedAt) return { items: [] };
+    const side = parseSideChatFromAgent(agent);
+    return { items: side?.origins?.length
+      ? [quoteItem(handle.address.serverId, side.parentAgentId, id, side.origins)] : [] };
+  });
 
   server.handle(startSideChatRpc, (input, ctx) => startSideChat(input, ctx, currentSettings));
   server.handle(mergeBackSideChatRpc, (input, ctx) => mergeBackSideChat(input, ctx));

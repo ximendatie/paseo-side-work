@@ -19,7 +19,7 @@ import {
 } from "../shared/settings";
 import { sideWorkMessages } from "./i18n";
 
-export function SideWorkSettingsScreen(_props: PluginSurfaceProps) {
+export function SideWorkSettingsScreen({ onPlacement }: PluginSurfaceProps & { onPlacement?: (placement: SidePlacement) => void }) {
   const settings = useSettings(sideWorkSettingsDefinition);
   const { t } = useTranslation(sideWorkMessages);
   const toast = useToast();
@@ -40,6 +40,7 @@ export function SideWorkSettingsScreen(_props: PluginSurfaceProps) {
     if (!revision) return;
     const ok = await settings.save({ ...values, ...patch }, revision);
     if (ok) {
+      if (patch.defaultPlacement) onPlacement?.(patch.defaultPlacement);
       toast.show(t("settings.savedToast"), { variant: "success" });
     } else if (settings.saveError) {
       toast.error(settings.saveError);
@@ -67,6 +68,7 @@ export function SideWorkSettingsScreen(_props: PluginSurfaceProps) {
     if (ok) {
       setCharsError(null);
       setEntriesError(null);
+      onPlacement?.(DEFAULT_SIDE_WORK_SETTINGS.defaultPlacement);
       toast.show(t("settings.resetToast"), { variant: "info" });
     }
   };

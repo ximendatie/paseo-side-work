@@ -1,7 +1,8 @@
 import { SelectionTray, type TrayStorage } from "./selection-tray";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
-import type { SideChatMetadata, SideMode } from "../shared/contracts";
-import { applyExcerptBatch } from "./actions";
+import { makeTextAnchor } from "./text-anchor";
+import type { SideChatMetadata, SideMode, ExcerptAnchor } from "../shared/contracts";
+import { applyExcerptBatch, type LaunchSideChatOptions } from "./actions";
 import { sideWorkMessages } from "./i18n";
 
 /*
@@ -14,6 +15,25 @@ import { sideWorkMessages } from "./i18n";
  */
 export const HOST_SELECTORS = {
   chatScroll: '[data-testid="agent-chat-scroll"], [data-testid^="agent-chat-"]',
+  historyRow: "[data-message-id]",
+  messageId: "data-message-id",
+  messageText: '[data-message-text="true"]',
+  userMessage: '[data-testid="user-message"]',
+  trailingRow: '[data-testid="user-message-trailing-row"]',
+  scroll: '[data-testid="agent-chat-scroll"]',
+  composer: '[data-testid="message-input-root"]',
+  composerInput: '[data-composer-input]',
+  sendButton: 'button[aria-label="发送消息"],button[aria-label="Send message"]',
+  sendArrow: 'svg path[d="m5 12 7-7 7 7"]',
+  sendStem: 'path[d="M12 19V5"]',
+  sendControl: 'button,[role="button"]',
+  disabled: '[disabled],[aria-disabled="true"]',
+  attachmentLine: '[data-testid="attachment-line"]',
+  attachmentButtons: 'button[aria-label]',
+  testId: "data-testid",
+  activeAttributes: ["aria-selected", "data-active", "data-state", "data-message-id", "hidden"],
+  quoteAttachment: '[data-testid="composer-plugin-resource-attachment-pill"]',
+  outline: '[data-testid^="chat-outline-tick-"], [data-testid^="chat-outline-range-tick-"]',
   agentSurface: "[data-agent-id]",
   agentIdAttr: "data-agent-id",
   pane: '[data-testid^="workspace-pane-"]',
@@ -109,6 +129,13 @@ export interface DomRange {
   readonly commonAncestorContainer: DomNode;
   readonly startContainer?: DomNode;
   readonly endContainer?: DomNode;
+  readonly startOffset?: number;
+  readonly endOffset?: number;
+  cloneRange?(): {
+    selectNodeContents(node: DomNode): void;
+    setEnd(node: DomNode, offset: number): void;
+    toString(): string;
+  };
   getBoundingClientRect(): DomRect;
 }
 
@@ -151,7 +178,23 @@ declare const document: DomDocument | undefined;
 
 export { MAX_TRAY_ITEMS, SelectionTray } from "./selection-tray";
 
+export function captureOrigin(range: DomRange): ExcerptAnchor | undefined {
+  const start = range.startContainer;
+  const end = range.endContainer;
+  const root = asElement(start)?.closest(HOST_SELECTORS.messageText);
+  const messageId = root?.closest(HOST_SELECTORS.historyRow)?.getAttribute(HOST_SELECTORS.messageId);
+  if (!root || !messageId || !start || !end || !root.contains(end)) return;
+  if (!range.cloneRange) return { messageId };
+  const left = range.cloneRange();
+  left.selectNodeContents(root);
+  left.setEnd(start, range.startOffset ?? 0);
+  const a = left.toString().length;
+  left.setEnd(end, range.endOffset ?? 0);
+  return makeTextAnchor(messageId, root.textContent ?? "", a, left.toString().length);
+}
+
 interface SelectionSnapshot {
+  anchor?: ExcerptAnchor;
   text: string;
   markdownQuote: string;
   agentId: string;
@@ -164,6 +207,7 @@ export interface InstallSelectionBarOptions {
   isWeb?: boolean;
   mountTray?: (agentId: string, workspaceId: string, tray: SelectionTray) => () => void;
   copyText?: (text: string) => Promise<void>;
+  showPreview?: LaunchSideChatOptions["showPreview"];
   onSideChatCreated?: (agentId: string, workspaceId: string, meta: SideChatMetadata) => void;
 }
 
@@ -750,6 +794,9 @@ export function installSelectionBar(
       return immediate;
     }
 
+    // A selection in this host's visible workspace already gives us the
+    // destination. The service still validates it against the parent.
+    if (route.workspaceId && route.serverId && route.serverId === ownServerId) return route.workspaceId;
     let refreshError: unknown = null;
     let refreshed: Awaited<ReturnType<typeof handle.refresh>> | null = null;
     try {
@@ -803,18 +850,32 @@ export function installSelectionBar(
         return;
       }
 
-      await applyExcerptBatch(client, box, packaged, {
+      if (currentSelection !== snap) return;
+      // Clear the original range before focusing the new pane, never afterwards.
+      win.getSelection()?.removeAllRanges();
+      const ok = await applyExcerptBatch(client, box, packaged, {
+        showPreview: input => {
+          const preview = options?.showPreview?.(input);
+          if (preview) host.hidden = true;
+          return preview;
+        },
         kind: "launch", workspaceId, agentId: snap.agentId, mode,
         deferPrompt: true,
         onSideChatCreated: options?.onSideChatCreated,
       });
       if (currentSelection !== snap) return;
+      if (!ok) {
+        host.hidden = false;
+        setStatus(t("statusNoPrefill"), true);
+        launching = false;
+        return;
+      }
       renderTray();
-      win.getSelection()?.removeAllRanges();
       hideBar();
     } catch (error) {
       if (currentSelection !== snap) return;
       const message = error instanceof Error ? error.message : String(error);
+      host.hidden = false;
       setStatus(t("statusLaunchFailed", { message }), true);
       launching = false;
     }
@@ -839,6 +900,7 @@ export function installSelectionBar(
     if (!currentSelection || launching) return;
     const res = tray.add({
       text: currentSelection.text,
+      anchor: currentSelection.anchor,
       markdownQuote: currentSelection.markdownQuote,
       sourceLabel: currentSelection.sourceLabel,
       agentId: currentSelection.agentId,
@@ -932,6 +994,7 @@ export function installSelectionBar(
     currentSelection = {
       text,
       markdownQuote: formatSelectionAsMarkdown(text, anchor, sourceLabel),
+      anchor: captureOrigin(range),
       agentId,
       sourceLabel,
       rect,

@@ -11,6 +11,7 @@ import {
 } from "../server/side-service.ts";
 import contributeServer from "../index.server.ts";
 import { DEFAULT_SIDE_WORK_SETTINGS } from "../shared/settings.ts";
+import { parseSideChatFromAgent, startSideChatRpc } from "../shared/contracts.ts";
 
 test("formatProviderModelSpec preserves nested model slashes and rejects empty models", () => {
   assert.equal(formatProviderModelSpec("claude", "claude-sonnet-4-6"), "claude/claude-sonnet-4-6");
@@ -409,18 +410,29 @@ test("promoteSideChat passes semantic branchName and optionally archives source 
   assert.equal(archivedCalled, true);
 });
 
-test("startSideChat with deferPrompt keeps parent context in systemPrompt and leaves initial prompt empty", async () => {
+test("deferred Ask skips native import, preserves read-only context and starts no turn", async () => {
   let createdPayload: Record<string, unknown> | null = null;
+  let modelLookupStarted = false;
   const ctx = {
     paseo: {
+      providers: {
+        listModels: async () => {
+          modelLookupStarted = true;
+          return { models: [{ id: "gpt-5.4", isDefault: true }] };
+        },
+      },
       agents: {
+        get importSession() {
+          assert.fail("a deferred draft must not try to import or send a mode note");
+        },
         ref: () => ({
           refresh: async () => ({
             agent: {
               id: "agent_parent",
               workspaceId: "ws_main",
               provider: "codex",
-              model: "gpt-5.4",
+              model: null,
+              persistence: { sessionId: "fixture-session" },
               title: "Refactor HTTP",
               cwd: "/repo",
               thinkingOptionId: "low",
@@ -429,9 +441,11 @@ test("startSideChat with deferPrompt keeps parent context in systemPrompt and le
           }),
           current: () => null,
           timeline: {
-            refetch: async () => ({
-              entries: [{ item: { type: "user_message", text: "Check retry logic" } }],
-            }),
+            refetch: async () => {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              assert.ok(modelLookupStarted, "model lookup should overlap the timeline request");
+              return { entries: [{ item: { type: "user_message", text: "Check retry logic" } }] };
+            },
           },
         }),
       },
@@ -454,15 +468,144 @@ test("startSideChat with deferPrompt keeps parent context in systemPrompt and le
       parentAgentId: "agent_parent",
       mode: "ask",
       selectedText: "Use exponential backoff with jitter",
+      question: "  ",
       deferPrompt: true,
     },
     ctx,
-    DEFAULT_SIDE_WORK_SETTINGS,
+    { ...DEFAULT_SIDE_WORK_SETTINGS, forkStrategy: "native" },
   );
 
   assert.equal(res.agentId, "agent_side_deferred");
+  assert.equal(res.forkStrategyUsed, "timeline");
   assert.equal(createdPayload?.["prompt"], undefined);
-  const config = createdPayload?.["config"] as { systemPrompt?: string } | undefined;
+  const config = createdPayload?.["config"] as { systemPrompt?: string; provider?: string } | undefined;
+  assert.equal(config?.provider, "codex/gpt-5.4");
+  assert.match(config?.systemPrompt ?? "", /READ-ONLY/);
   assert.match(config?.systemPrompt ?? "", /Use exponential backoff with jitter/);
   assert.match(config?.systemPrompt ?? "", /Check retry logic/);
+});
+
+test("deferred Work keeps all excerpts in context and honors an explicit question", async () => {
+  const created: Array<{ prompt?: string; config: { systemPrompt: string } }> = [];
+  const ctx = {
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: {
+              id: "parent", provider: "codex", model: "gpt-5.4", cwd: "/repo",
+              persistence: { sessionId: "fixture-session" },
+            },
+          }),
+          timeline: { refetch: async () => ({ entries: [] }) },
+        }),
+      },
+      workspaces: {
+        ref: () => ({
+          agents: {
+            create: async (payload: (typeof created)[number]) => {
+              created.push(payload);
+              return { id: "side" };
+            },
+          },
+        }),
+      },
+    },
+  } as unknown as PluginHandlerContext;
+  const input = {
+    workspaceId: "ws_main",
+    parentAgentId: "parent",
+    mode: "work" as const,
+    selectedExcerpts: [{ text: "retry rule" }, { text: "timeout rule" }],
+    deferPrompt: true,
+  };
+  await startSideChat(input, ctx, DEFAULT_SIDE_WORK_SETTINGS);
+  assert.equal(created[0].prompt, undefined);
+  assert.match(created[0].config.systemPrompt, /Side Work agent[\s\S]*retry rule[\s\S]*timeout rule/);
+
+  const result = await startSideChat(
+    { ...input, question: "Add tests" },
+    ctx,
+    DEFAULT_SIDE_WORK_SETTINGS,
+  );
+  assert.equal(result.forkFallbackReason, "host_import_unavailable");
+  assert.match(created[1].prompt ?? "", /retry rule[\s\S]*timeout rule[\s\S]*Add tests/);
+});
+
+test("structured quote keeps navigation metadata after reload but sends only the recent snapshot at launch", async () => {
+  const origin = {
+    text: "Demo App 已加载新版",
+    anchor: { messageId: "msg-test", before: "anchor-left", after: "anchor-right", occurrence: 0 },
+  };
+  const input = startSideChatRpc.input.parse({
+    workspaceId: "ws_main", parentAgentId: "parent", mode: "ask", structuredQuote: true,
+    selectedText: origin.text, selectedExcerpts: [origin], deferPrompt: false,
+  });
+  const created: Array<{
+    config: { systemPrompt: string }; metadata: Record<string, unknown>; prompt?: string;
+  }> = [];
+  const ctx = {
+    paseo: {
+      agents: {
+        ref: () => ({
+          refresh: async () => ({
+            agent: { id: "parent", title: "Side Work 插件开发", provider: "codex", model: "gpt-5.4" },
+          }),
+          timeline: { refetch: async () => ({
+            entries: [
+              { item: { type: "user_message", text: "Check setup" } },
+              { item: { type: "tool_call", name: "shell", status: "completed", detail: { type: "shell", command: "npm test" } } },
+            ],
+          }) },
+        }),
+      },
+      workspaces: { ref: () => ({ agents: {
+        create: async (payload: (typeof created)[number]) => {
+          created.push(payload);
+          return { id: "side" };
+        },
+      } }) },
+    },
+  } as unknown as PluginHandlerContext;
+  const launch = await startSideChat(input, ctx, DEFAULT_SIDE_WORK_SETTINGS);
+  const result = startSideChatRpc.output.parse(JSON.parse(JSON.stringify(launch)));
+  const reopened = parseSideChatFromAgent({ metadata: JSON.parse(JSON.stringify(created[0].metadata)) });
+  assert.deepEqual(result.sideMeta, reopened);
+  assert.equal(reopened?.parentTitle, "Side Work 插件开发");
+  assert.deepEqual(reopened?.origins, [origin]);
+  assert.equal(reopened?.structuredQuote, true);
+  assert.equal(reopened?.forkStrategyUsed, "timeline");
+  assert.deepEqual(reopened?.contextStats, result.contextStats);
+  assert.equal(reopened?.contextStats?.includedMessages, 1);
+  assert.equal(reopened?.contextStats?.includedToolCalls, 1);
+  assert.equal(created[0].prompt, undefined);
+  assert.match(created[0].config.systemPrompt, /READ-ONLY[\s\S]*<parent_context>[\s\S]*Check setup[\s\S]*cmd=npm test/);
+  assert.doesNotMatch(created[0].config.systemPrompt, /Demo App|Selected excerpt|anchor-left|anchor-right|msg-test/);
+
+  // Context metadata and anchor fragments are bounded independently of the full draft.
+  const long = await startSideChat({
+    ...input, selectedText: undefined,
+    selectedExcerpts: [
+      { text: "x".repeat(2248) + "🌲tail", anchor: { before: "a".repeat(202) + "left", after: "right" + "b".repeat(202) } },
+      { text: "second", sourceLabel: "src/app.ts", anchor: { occurrence: 1 } },
+    ],
+  }, ctx, DEFAULT_SIDE_WORK_SETTINGS);
+  const origins = long.sideMeta.origins!;
+  assert.equal(origins[0].text, "x".repeat(2248) + "…");
+  assert.equal(origins[0].anchor?.before, "a".repeat(124) + "left");
+  assert.equal(origins[0].anchor?.after, "right" + "b".repeat(123));
+  assert.deepEqual(origins[1], { text: "second", sourceLabel: "src/app.ts", anchor: { occurrence: 1 } });
+});
+
+test("old side agents and start responses still parse without origin or snapshot metadata", () => {
+  const legacy = {
+    version: 1, role: "side-chat", parentAgentId: "parent", workspaceId: "ws", mode: "ask",
+    selectedExcerpt: "Original selection", createdAt: "2026-12-30T09:00:00Z",
+  };
+  assert.deepEqual(parseSideChatFromAgent({ metadata: { "side-work": legacy } }), legacy);
+  const response = startSideChatRpc.output.parse({
+    agentId: "side", workspaceId: "ws", title: "Earlier side", mode: "ask", placement: "beside",
+    contextStats: { includedMessages: 0, includedToolCalls: 0, charCount: 0, truncated: false },
+  });
+  assert.equal(response.sideMeta, undefined);
 });

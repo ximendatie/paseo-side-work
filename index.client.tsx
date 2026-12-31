@@ -1,8 +1,11 @@
+import { installBranchUI } from "./client/branch-ui";
+import { QUOTE_SOURCE, searchBranchQuote } from "./shared/branch-quote";
 import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { copyText } from "@getpaseo/plugin/client/ui";
 import { Platform } from "react-native";
-import { launchSideChat, runMergeBack } from "./client/actions";
+import { showLaunchPreview, mountQuotePill } from "./client/quote-preview";
+import { launchSideChat, runMergeBack, type LaunchSideChatInput } from "./client/actions";
 import { mountCollection } from "./client/collection";
 import { commandIds, slashNames } from "./client/command-ids";
 import { sideWorkMessages } from "./client/i18n";
@@ -17,7 +20,24 @@ export default function contribute(client: PluginClientContext) {
   let disposed = false;
   const cleanups: Array<() => void> = [];
 
-  const sideControls = installSideControls(client, { copyText });
+  cleanups.push(client.addAttachmentSource({
+    id: QUOTE_SOURCE,
+    title: sideWorkMessages.message("bar.branchQuote"),
+    icon: "Quote",
+    pickerTitle: sideWorkMessages.message("bar.branchQuote"),
+    searchPlaceholder: sideWorkMessages.message("bar.quoteSearch"),
+    search: searchBranchQuote,
+  }));
+
+  const branches = Platform.OS === "web" ? installBranchUI(client) : undefined;
+  if (branches) cleanups.push(branches.dispose);
+  const sideControls = installSideControls(client, {
+    copyText,
+    mountQuote: branches ? (_client, id, _workspace, meta) => branches.track(id, meta) : mountQuotePill,
+  });
+  let placement: "beside" | "explorer" = "beside";
+  const showPreview = (input: LaunchSideChatInput) => showLaunchPreview(client, input, placement,
+    () => branches?.toast(client.i18n.t(sideWorkMessages, "bar.openingUnsent")));
   cleanups.push(() => sideControls.dispose());
 
   cleanups.push(
@@ -25,7 +45,7 @@ export default function contribute(client: PluginClientContext) {
       id: SETTINGS_SCREEN_ID,
       title: sideWorkMessages.message("settings.title"),
       icon: "PanelRight",
-      Component: SideWorkSettingsScreen,
+      Component: props => <SideWorkSettingsScreen {...props} onPlacement={next => { placement = next; }} />,
     }),
   );
 
@@ -79,7 +99,9 @@ export default function contribute(client: PluginClientContext) {
     .then((res) => {
       if (disposed || res.status !== "ready") return;
       const parsed = SideWorkSettingsSchema.safeParse(res.values);
-      if (!parsed.success || !parsed.data.registerBtwAlias) return;
+      if (!parsed.success) return;
+      placement = parsed.data.defaultPlacement;
+      if (!parsed.data.registerBtwAlias) return;
       stopBtwCommand = client.addSlashCommand({
         context: "agent",
         name: "btw",
@@ -201,8 +223,9 @@ export default function contribute(client: PluginClientContext) {
   cleanups.push(
     installSelectionBar(client, {
       isWeb: Platform.OS === "web",
+      showPreview,
       mountTray: (agentId, workspaceId, tray) => mountCollection({
-        client, agentId, workspaceId, tray, onSideChatCreated: sideControls.registerSideAgent,
+        client, agentId, workspaceId, tray, showPreview, onSideChatCreated: sideControls.registerSideAgent,
       }),
       copyText,
       onSideChatCreated: sideControls.registerSideAgent,

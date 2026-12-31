@@ -1,3 +1,5 @@
+import { quoteItem, QUOTE_SOURCE } from "../shared/branch-quote";
+import type { OpeningDraft } from "./opening-draft";
 import type { SelectionTray } from "./selection-tray";
 import type {
   PluginClientContext,
@@ -8,6 +10,7 @@ import type {
 } from "@getpaseo/plugin/client";
 import {
   archiveSideChatRpc,
+  excerptPreview,
   mergeBackSideChatRpc,
   promoteSideChatRpc,
   startSideChatRpc,
@@ -26,9 +29,19 @@ export interface LaunchSideChatInput {
   question?: string;
   deferPrompt?: boolean;
   prefillMarkdown?: string;
+  structuredQuote?: boolean;
+}
+
+interface LaunchPreview {
+  draft?: OpeningDraft;
+  submit?(agentId: string, expected: string): boolean;
+  onUnsent?(): void;
+  isOpen(): boolean;
+  close(): void;
 }
 
 export interface LaunchSideChatOptions {
+  showPreview?: (input: LaunchSideChatInput) => LaunchPreview | undefined;
   onSideChatCreated?: (agentId: string, workspaceId: string, meta: SideChatMetadata) => void;
   composerTimeoutMs?: number;
 }
@@ -115,71 +128,209 @@ function closeAgentTabIfOpen(
   }
 }
 
+// A known agent can have a composer snapshot before its native input is mounted.
+// Focus waits for the actual input. Re-resolve after each asynchronous boundary
+// because the host returns immutable snapshots and restores drafts on mount.
+async function prefillSideComposer(
+  client: PluginClientContext, agentId: string, markdown: string,
+  active: () => boolean, timeoutMs = 10000,
+  attachment?: ReturnType<typeof quoteItem>,
+): Promise<boolean> {
+  const selector = { agentId };
+  const deadline = Date.now() + timeoutMs;
+  try {
+    const first = await waitForComposer(client, selector, { timeoutMs });
+    if (!first || !active()) return false;
+    await first.focus();
+    if (!active()) return false;
+    const mounted = await waitForComposer(client, selector, { timeoutMs: deadline - Date.now() });
+    if (!mounted || !active()) return false;
+    if (attachment) {
+      if (mounted.attachments.some(a => a.sourceId === QUOTE_SOURCE && a.item.id === attachment.id)) return true;
+      mounted.addAttachment({ sourceId: QUOTE_SOURCE, item: attachment });
+      do {
+        await delay(32);
+        const current = client.composers(selector)[0];
+        if (current?.attachments.some(a => a.sourceId === QUOTE_SOURCE && a.item.id === attachment.id)) {
+          return true;
+        }
+      } while (active() && Date.now() < deadline);
+      return false;
+    }
+    const previous = mounted.prompt;
+    // A fast typist may already have entered their question during mounting.
+    const draft = markdown + "\n\n" + previous;
+    if (previous.startsWith(markdown)) return true;
+    mounted.setPrompt(draft);
+
+    // Allow the controlled input to paint. Never replay an edit over new typing,
+    // a sent message, or a draft the user deliberately cleared.
+    do {
+      await delay(32);
+      const updated = client.composers(selector)[0];
+      if (updated?.prompt.includes(markdown)) {
+        if (updated.prompt === draft && active()) {
+          await updated.focus({ selection: { start: draft.length, end: draft.length } });
+        }
+        return true;
+      }
+      if (!active() || (updated && updated.prompt !== previous)) return false;
+    } while (Date.now() < deadline);
+  } catch (error) {
+    console.warn("[side-work] Could not confirm the side draft", error);
+  }
+  return false;
+}
+
+// Transfer the explicitly edited preview to one native composer. No first
+// message goes through the creation RPC, even when the user presses Enter early.
+async function transferOpeningDraft(
+  client: PluginClientContext, agentId: string, preview: LaunchPreview, draft: OpeningDraft,
+  attachment: ReturnType<typeof quoteItem> | undefined, active: () => boolean, timeoutMs = 10000,
+) {
+  const ready = () => preview.isOpen() && active();
+  const selector = { agentId };
+  const deadline = Date.now() + timeoutMs;
+  const first = await waitForComposer(client, selector, { timeoutMs });
+  if (!first || !ready()) return false;
+  await first.focus();
+  const mounted = await waitForComposer(client, selector, { timeoutMs: deadline - Date.now() });
+  if (!mounted || !ready()) return false;
+
+  const opening = draft.getSnapshot();
+  const existing = mounted.prompt;
+  // If the native input already received keys, keep them and require another
+  // deliberate send. Never submit a restored draft or extra attachments.
+  const text = opening.text + existing;
+  const wantsQuote = opening.quoted;
+  const matches = (composer: PluginComposer) => composer.attachments.some(a =>
+    a.sourceId === QUOTE_SOURCE && a.item.id === attachment?.id);
+  const clean = !existing && mounted.attachments.every(a =>
+    a.sourceId === QUOTE_SOURCE && a.item.id === attachment?.id);
+  if (opening.text) mounted.setPrompt(text);
+  if (wantsQuote && !attachment) return false;
+  if (wantsQuote && attachment && !matches(mounted)) {
+    mounted.addAttachment({ sourceId: QUOTE_SOURCE, item: attachment });
+  }
+  if (!opening.text && !wantsQuote) return true;
+
+  do {
+    await delay(24);
+    if (!ready()) return false;
+    const current = client.composers(selector)[0];
+    if (!current) continue;
+    if (wantsQuote && !matches(current)) continue;
+    if (opening.text && current.prompt === existing) continue;
+    if (opening.text && current.prompt !== text) {
+      // Never replay the write over input that changed during mounting.
+      return current.prompt.startsWith(opening.text);
+    }
+    if (opening.text && !existing) await current.focus({ selection: opening.selection });
+    if (opening.queued && ready() && draft.getSnapshot().queued) {
+      const verified = client.composers(selector)[0];
+      const exact = clean && verified?.prompt === opening.text &&
+        verified.attachments.length === (wantsQuote ? 1 : 0) && (!wantsQuote || matches(verified));
+      // A missing or changed native control leaves a normal editable draft.
+      // There is no second attempt, even if the host is slow to acknowledge.
+      if (!exact || !preview.submit?.(agentId, opening.text)) preview.onUnsent?.();
+    }
+    return true;
+  } while (Date.now() < deadline);
+  return false;
+}
+
 export async function launchSideChat(
   client: PluginClientContext,
   input: LaunchSideChatInput,
   options?: LaunchSideChatOptions,
 ) {
   const { prefillMarkdown, ...rpcInput } = input;
-  const result = await client.rpc(startSideChatRpc, rpcInput);
-  const primaryExcerpt = input.selectedExcerpts?.[0]?.text ?? input.selectedText;
-  const primarySource = input.selectedExcerpts?.[0]?.sourceLabel ?? input.sourceLabel;
+  const defer = Boolean(input.deferPrompt && !input.question?.trim());
+  const excerpts = input.selectedExcerpts ?? (input.selectedText ? [{ text: input.selectedText, sourceLabel: input.sourceLabel }] : []);
+  const quote = defer ? prefillMarkdown?.trim() || excerpts
+    .map(e => e.text.trim().replace(/^/gm, "> ")).join("\n\n") : undefined;
+  let preview: LaunchPreview | undefined;
+  if (quote && options?.showPreview) {
+    try { preview = options.showPreview(input); }
+    catch (error) { console.warn("[side-work] Preview unavailable", error); }
+  }
 
-  options?.onSideChatCreated?.(result.agentId, result.workspaceId, {
-    version: 1,
-    role: "side-chat",
-    parentAgentId: input.parentAgentId,
-    workspaceId: result.workspaceId,
-    mode: result.mode,
-    selectedExcerpt: primaryExcerpt?.trim() ? primaryExcerpt.trim().slice(0, 1000) : undefined,
-    sourceLabel: primarySource,
-    forkStrategyUsed: result.forkStrategyUsed,
-    createdAt: new Date().toISOString(),
-  });
-
-  const layout = client.workspaceLayout(result.workspaceId);
-  layout.open(
-    { panelId: "paseo/agent", params: { agentId: result.agentId } },
-    { placement: { type: result.placement } },
-  );
-
-  const shouldPrefill = Boolean(input.deferPrompt && !input.question?.trim());
-  const quoteToPrefill = prefillMarkdown?.trim() || "";
-  const hasInitialContent = Boolean(
-    input.question?.trim() ||
-      (!shouldPrefill &&
-        (input.selectedText?.trim() ||
-          (input.selectedExcerpts && input.selectedExcerpts.length > 0))),
-  );
-
-  if (shouldPrefill && quoteToPrefill) {
-    const inserted = await insertQuoteIntoComposer(client, {
-      agentId: result.agentId,
-      markdown: quoteToPrefill,
-      appendToDraft: true,
-      allowFocusedFallback: false,
-      timeoutMs: options?.composerTimeoutMs ?? 1500,
+  let result;
+  let tabId: string | undefined;
+  let preservePreview = false;
+  try {
+    result = await client.rpc(startSideChatRpc, rpcInput);
+    options?.onSideChatCreated?.(result.agentId, result.workspaceId, result.sideMeta ?? {
+      version: 1,
+      role: "side-chat",
+      parentAgentId: input.parentAgentId,
+      workspaceId: result.workspaceId,
+      mode: result.mode,
+      selectedExcerpt: excerptPreview(excerpts),
+      sourceLabel: excerpts.length > 1 ? undefined : excerpts[0]?.sourceLabel ?? input.sourceLabel,
+      forkStrategyUsed: result.forkStrategyUsed,
+      createdAt: new Date().toISOString(),
     });
-    if (!inserted) {
-      const composer = await waitForComposer(
-        client,
-        { agentId: result.agentId },
-        { timeoutMs: 400 },
-      );
-      if (composer) await composer.focus().catch(() => {});
+
+    if (preview?.draft) await preview.draft.settle(preview.isOpen);
+    // Respect a preview the user closed while the provider was still starting.
+    if (preview && !preview.isOpen()) return { ...result, prefilled: false, dismissed: true };
+    const layout = client.workspaceLayout(result.workspaceId);
+    tabId = layout.open(
+      { panelId: "paseo/agent", params: { agentId: result.agentId } },
+      { placement: { type: result.placement } },
+    )?.tabId;
+    if (preview?.draft && quote) {
+      const target = result.agentId;
+      const active = () => {
+        const state = layout.get();
+        return !!tabId && (state.focusedTabId === tabId ||
+          state.panes.some(p => p.kind === "explorer" && p.activeTabId === tabId));
+      };
+      const attachment = result.sideMeta?.structuredQuote && excerpts.length
+        ? quoteItem(client.paseo.agents.ref(input.parentAgentId).address.serverId, input.parentAgentId, target, excerpts)
+        : undefined;
+      const prefilled = await transferOpeningDraft(client, target, preview, preview.draft,
+        attachment, active, options?.composerTimeoutMs);
+      if (!prefilled && preview.isOpen() && preview.draft.getSnapshot().text) {
+        preservePreview = true;
+        preview.draft.fail();
+      }
+      return { ...result, prefilled };
     }
-  } else if (!hasInitialContent) {
+  } catch (error) {
+    if (preview?.draft?.getSnapshot().text && preview.isOpen()) {
+      preservePreview = true;
+      preview.draft.fail();
+    }
+    throw error;
+  } finally {
+    try { if (!preservePreview) preview?.close(); }
+    catch (error) { console.warn("[side-work] Could not close preview", error); }
+  }
+
+  let prefilled: boolean | undefined;
+  if (quote) {
+    const layout = client.workspaceLayout(result.workspaceId);
+    const active = () => {
+      if (!tabId) return true;
+      const state = layout.get();
+      return state.focusedTabId === tabId || state.panes.some(p => p.kind === "explorer" && p.activeTabId === tabId);
+    };
+    const attachment = result.sideMeta?.structuredQuote && excerpts.length
+      ? quoteItem(client.paseo.agents.ref(input.parentAgentId).address.serverId, input.parentAgentId, result.agentId, excerpts)
+      : undefined;
+    prefilled = await prefillSideComposer(client, result.agentId, quote, active, options?.composerTimeoutMs, attachment);
+  } else if (!input.question?.trim() && !excerpts.length) {
     const composer = await waitForComposer(
       client,
       { agentId: result.agentId },
       { timeoutMs: options?.composerTimeoutMs ?? 1200 },
     );
-    if (composer) {
-      await composer.focus().catch(() => {});
-    }
+    if (composer) await composer.focus().catch(() => {});
   }
 
-  return result;
+  return { ...result, prefilled };
 }
 
 export async function insertQuoteIntoComposer(
@@ -342,6 +493,7 @@ export async function applyExcerptBatch(
     | { kind: "quote"; agentId: string }
     | { kind: "launch"; mode: SideMode; agentId: string; workspaceId: string;
         question?: string; deferPrompt?: boolean;
+        showPreview?: LaunchSideChatOptions["showPreview"];
         onSideChatCreated?: LaunchSideChatOptions["onSideChatCreated"] },
 ): Promise<boolean> {
   if (!batch.excerpts.length) return false;
@@ -361,17 +513,22 @@ export async function applyExcerptBatch(
   } else {
     const single = batch.excerpts.length === 1 ? batch.excerpts[0] : undefined;
     const deferPrompt = action.deferPrompt ?? !action.question?.trim();
-    await launchSideChat(client, {
+    const result = await launchSideChat(client, {
       workspaceId: action.workspaceId,
       parentAgentId: action.agentId,
       mode: action.mode,
       selectedText: single?.text,
       sourceLabel: single?.sourceLabel,
-      selectedExcerpts: single ? undefined : batch.excerpts,
+      selectedExcerpts: batch.excerpts,
+      structuredQuote: deferPrompt && !action.question?.trim(),
       question: action.question,
       deferPrompt,
       prefillMarkdown: deferPrompt ? batch.combinedMarkdown : undefined,
-    }, { onSideChatCreated: action.onSideChatCreated });
+    }, { onSideChatCreated: action.onSideChatCreated, showPreview: action.showPreview });
+    // A dismissed preview should not re-open the selection toolbar or consume
+    // any collected passages. The background-created side is still reachable.
+    if ("dismissed" in result && result.dismissed) return true;
+    if (result.prefilled === false) return false;
   }
   tray.remove(...batch.ids);
   return true;

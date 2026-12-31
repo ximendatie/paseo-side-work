@@ -2,6 +2,7 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import {
   SIDE_METADATA_KEY,
+  excerptPreview,
   parseSideChatFromAgent,
   type ForkStrategyUsed,
   type SelectedExcerpt,
@@ -16,9 +17,11 @@ import {
   buildSideInitialPrompt,
   buildSideSystemPrompt,
   buildSideTitle,
+  excerptCharBudget,
   normalizeSelectedExcerpts,
+  truncateText,
 } from "./context-builder";
-import { attemptNativeSessionFork, type ForkAdapterEnv } from "./fork-adapter";
+import { attemptNativeSessionFork, classifyForkProvider, type ForkAdapterEnv } from "./fork-adapter";
 
 /**
  * Formats Paseo's required `provider/model` string.
@@ -123,18 +126,28 @@ export function buildPromoteBranchName(
   return `side/work-${shortId}`;
 }
 
+function boundedOrigins(excerpts: readonly SelectedExcerpt[]): SelectedExcerpt[] {
+  const budget = excerptCharBudget(excerpts.length);
+  return excerpts.map(({ text, sourceLabel, anchor }) => ({
+    text: truncateText(text, budget),
+    ...(sourceLabel && { sourceLabel: truncateText(sourceLabel, 512) }),
+    // Store only the nearest context needed to disambiguate repeated text.
+    ...(anchor && {
+      anchor: {
+        ...(anchor.messageId && { messageId: anchor.messageId.slice(0, 512) }),
+        ...(anchor.before && { before: anchor.before.slice(-128).replace(/^[\uDC00-\uDFFF]/, "") }),
+        ...(anchor.after && { after: anchor.after.slice(0, 128).replace(/[\uD800-\uDBFF]$/, "") }),
+        ...(anchor.occurrence !== undefined && { occurrence: anchor.occurrence }),
+      },
+    }),
+  }));
+}
+
 function toJsonMetadata(meta: SideChatMetadata): Record<string, JsonValue> {
-  const record: Record<string, JsonValue> = {
-    version: meta.version,
-    role: meta.role,
-    parentAgentId: meta.parentAgentId,
-    workspaceId: meta.workspaceId,
-    mode: meta.mode,
-    createdAt: meta.createdAt,
-  };
-  if (meta.selectedExcerpt !== undefined) record.selectedExcerpt = meta.selectedExcerpt;
-  if (meta.sourceLabel !== undefined) record.sourceLabel = meta.sourceLabel;
-  if (meta.forkStrategyUsed !== undefined) record.forkStrategyUsed = meta.forkStrategyUsed;
+  const record: Record<string, JsonValue> = {};
+  for (const [key, value] of Object.entries(meta)) {
+    if (value !== undefined) record[key] = value;
+  }
   return record;
 }
 
@@ -148,6 +161,7 @@ export async function startSideChat(
     selectedExcerpts?: SelectedExcerpt[];
     question?: string;
     deferPrompt?: boolean;
+    structuredQuote?: boolean;
   },
   ctx: PluginHandlerContext,
   settings: SideWorkSettings,
@@ -172,16 +186,17 @@ export async function startSideChat(
     parentTitle: parentAgent.title,
   });
 
-  const initialPrompt =
-    input.deferPrompt && !input.question?.trim()
-      ? undefined
-      : buildSideInitialPrompt({
-          mode: input.mode,
-          selectedText: input.selectedText,
-          sourceLabel: input.sourceLabel,
-          selectedExcerpts: excerpts,
-          question: input.question,
-        });
+  const structuredQuote = input.structuredQuote === true && !input.question?.trim();
+  const deferPrompt = structuredQuote || (input.deferPrompt && !input.question?.trim());
+  const initialPrompt = deferPrompt
+    ? undefined
+    : buildSideInitialPrompt({
+        mode: input.mode,
+        selectedText: input.selectedText,
+        sourceLabel: input.sourceLabel,
+        selectedExcerpts: excerpts,
+        question: input.question,
+      });
 
   const baseLabels: Record<string, string> = {
     "side-work.role": "side-chat",
@@ -195,15 +210,21 @@ export async function startSideChat(
     parentAgentId: parentAgent.id,
     workspaceId,
     mode: input.mode,
-    selectedExcerpt: primaryExcerpt?.text ? primaryExcerpt.text.slice(0, 1000) : undefined,
-    sourceLabel: primaryExcerpt?.sourceLabel ?? input.sourceLabel,
+    selectedExcerpt: excerptPreview(excerpts),
+    parentTitle: parentAgent.title ? truncateText(parentAgent.title, 512) : undefined,
+    origins: excerpts.length ? boundedOrigins(excerpts) : undefined,
+    structuredQuote: structuredQuote || undefined,
+    sourceLabel: excerpts.length > 1 || !primaryExcerpt?.sourceLabel
+      ? undefined
+      : truncateText(primaryExcerpt.sourceLabel, 512),
     createdAt: new Date().toISOString(),
   };
 
-  // Attempt native Claude/Codex session fork (Warm Prompt Cache) when enabled and host-supported.
+  // Native import sends the mode note as a turn even without a question.
+  // A draft must stay silent, with its mode and context in the system prompt.
   const forkResult = await attemptNativeSessionFork(
     {
-      strategy: settings.forkStrategy,
+      strategy: deferPrompt ? "timeline" : settings.forkStrategy,
       workspaceId,
       parentAgent,
       labels: baseLabels,
@@ -211,7 +232,7 @@ export async function startSideChat(
         [SIDE_METADATA_KEY]: toJsonMetadata({
           ...baseMeta,
           forkStrategyUsed:
-            parentAgent.provider.toLowerCase().startsWith("codex")
+            classifyForkProvider(parentAgent.provider) === "codex"
               ? "native-codex"
               : "native-claude",
         }),
@@ -240,14 +261,17 @@ export async function startSideChat(
         truncated: false,
       },
       forkStrategyUsed: forkResult.strategyUsed,
+      sideMeta: { ...baseMeta, forkStrategyUsed: forkResult.strategyUsed },
     };
   }
 
-  // Smooth fallback: high-signal 24k Tool-Aware Timeline context engine.
-  const page = await parentHandle.timeline.refetch({
-    direction: "tail",
-    limit: settings.maxTimelineEntries,
-  });
+  const [page, providerSpec] = await Promise.all([
+    parentHandle.timeline.refetch({
+      direction: "tail",
+      limit: settings.maxTimelineEntries,
+    }),
+    resolveProviderModelSpec(parentAgent, ctx),
+  ]);
 
   const timelineItems = page.entries.map((entry) => entry.item);
   const built = buildContextFromTimeline(timelineItems, {
@@ -258,18 +282,18 @@ export async function startSideChat(
   const systemPrompt = buildSideSystemPrompt({
     mode: input.mode,
     parentTitle: parentAgent.title,
-    selectedText: input.selectedText,
-    sourceLabel: input.sourceLabel,
-    selectedExcerpts: excerpts,
+    // Removable quotes travel with the native message. A dismissed attachment
+    // must not survive as a second, hidden selection in the system instructions.
+    selectedExcerpts: structuredQuote ? undefined : excerpts,
     transcript: built.transcript,
   });
 
   const sideMeta: SideChatMetadata = {
     ...baseMeta,
     forkStrategyUsed: "timeline",
+    contextStats: built.stats,
   };
 
-  const providerSpec = await resolveProviderModelSpec(parentAgent, ctx);
   const thinkingOptionId =
     parentAgent.thinkingOptionId ?? parentAgent.effectiveThinkingOptionId ?? undefined;
   const created = await ctx.paseo.workspaces.ref(workspaceId).agents.create({
@@ -299,6 +323,7 @@ export async function startSideChat(
     mode: input.mode,
     placement: settings.defaultPlacement,
     contextStats: built.stats,
+    sideMeta,
     forkStrategyUsed: strategyUsed,
     forkFallbackReason: forkResult.reason,
   };
